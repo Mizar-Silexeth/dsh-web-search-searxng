@@ -1,0 +1,133 @@
+# Example SearXNG settings for dsh-web-search-searxng.
+# Copy to settings.yml and replace secret_key with `openssl rand -hex 32`.
+use_default_settings:
+  engines:
+    keep_only:
+      - brave
+
+general:
+  instance_name: "local-searxng"
+  contact_url: "http://127.0.0.1/"
+
+server:
+  secret_key: "replace-with-openssl-rand-hex-32"
+  bind_address: "127.0.0.1"
+  port: 8888
+  limiter: false
+  public_instance: false
+  image_proxy: false
+
+search:
+  safe_search: 0
+  default_lang: "auto"
+  formats:
+    - html
+    - json
+
+outgoing:
+  useragent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+  request_timeout: 25.0
+  max_request_timeout: 40.0
+  enable_http2: false
+  retries: 2
+  pool_connections: 100
+
+engines:
+  - name: bingrss
+    engine: bingrss
+    disabled: false
+    timeout: 45.0
+
+  - name: brave
+    engine: brave
+    shortcut: br
+    disabled: false
+    timeout: 8.0
+    max_connections: 2
+    retries: 0
+    retry_on_http_error: false
+    network:
+      impersonate: safari
+      enable_http2: true
+      verify: /etc/ssl/cert.pem
+
+  # Optional proxy fallback. Remove this entry if you do not have a local proxy.
+  - name: braveproxy
+    engine: brave
+    shortcut: brp
+    disabled: false
+    timeout: 12.0
+    max_connections: 2
+    retries: 0
+    retry_on_http_error: false
+    network:
+      impersonate: safari
+      enable_http2: true
+      verify: /etc/ssl/cert.pem
+      proxies:
+        https:
+          - http://127.0.0.1:7897
+
+  - name: githubhtml
+    engine: githubhtml
+    shortcut: "!gh"
+    disabled: false
+    timeout: 20.0
+    max_connections: 2
+    retries: 0
+    retry_on_http_error: false
+
+  # Optional proxy fallback for GitHub HTML.
+  - name: githubproxy
+    engine: githubhtml
+    shortcut: "!ghp"
+    disabled: false
+    timeout: 15.0
+    max_connections: 2
+    retries: 0
+    retry_on_http_error: false
+    proxies:
+      https:
+        - http://127.0.0.1:7897
+
+  - name: googlenews
+    engine: googlenews
+    shortcut: "!gn"
+    disabled: false
+    timeout: 20.0
+    max_connections: 2
+    retries: 0
+    retry_on_http_error: false
+    proxies:
+      https:
+        - http://127.0.0.1:7897
+
+  - name: arxiv
+    engine: arxiv
+    shortcut: "!ax"
+    disabled: false
+    timeout: 8.0
+    max_connections: 1
+    retries: 0
+    retry_on_http_error: false
+    proxies:
+      https:
+        - http://127.0.0.1:7897
+
+  - name: crossref
+    engine: crossref
+    shortcut: "!cr"
+    disabled: false
+    timeout: 8.0
+    max_connections: 1
+    retries: 0
+    retry_on_http_error: false
+
+  - name: npmsearch
+    engine: npmsearch
+    shortcut: "!npm"
+    disabled: false
+    timeout: 10.0
+    max_connections: 1
+    retries: 0
+    retry_on_http_error: false

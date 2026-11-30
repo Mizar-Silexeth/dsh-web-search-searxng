@@ -1,0 +1,43 @@
+{
+  "name": "@dsh-external/dsh-web-search-searxng",
+  "version": "0.1.0",
+  "description": "Local-first SearXNG search provider for DeepSeek Harness with query rewriting, reranking, and safe enrichment",
+  "private": true,
+  "type": "module",
+  "main": "./lib/index.js",
+  "types": "./lib/types/index.d.ts",
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "license": "BSD-3-Clause",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Mizar-Silexeth/dsh-web-search-searxng.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Mizar-Silexeth/dsh-web-search-searxng/issues"
+  },
+  "homepage": "https://github.com/Mizar-Silexeth/dsh-web-search-searxng#readme",
+  "keywords": ["deepseek-harness", "dsh", "searxng", "search", "local-first"],
+  "peerDependencies": {
+    "cordis": ">=4.0.0-rc <5",
+    "schemastery": "^3.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.13.3",
+    "typescript": "^5.9.0"
+  },
+  "scripts": {
+    "build": "bash scripts/build.sh",
+    "typecheck": "bash scripts/typecheck.sh",
+    "test": "node --test tests/search-quality.test.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

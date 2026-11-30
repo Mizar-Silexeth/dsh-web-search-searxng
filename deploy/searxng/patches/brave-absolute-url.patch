@@ -1,0 +1,27 @@
+--- a/searx/engines/brave.py
++++ b/searx/engines/brave.py
+@@ -121,7 +121,7 @@
+ import re
+ import typing as t
+ from collections.abc import Callable
+-from urllib.parse import urlencode
++from urllib.parse import urlencode, urljoin
+ 
+ from dateutil import parser
+ 
+@@ -357,11 +357,14 @@
+ 
+ def parse_search_result(result: dict[str, t.Any]) -> MainResult:
+     thumbnail: dict[str, t.Any] = result.get("thumbnail", {})
++    url = result.get("url", "")
++    if isinstance(url, str) and url.startswith("/"):
++        url = urljoin("https://search.brave.com", url)
+     return MainResult(
+         template="default.html",
+         title=result.get("title", ""),
+         content=html_to_text(result.get("description", "")),
+-        url=result.get("url", ""),
++        url=url,
+         publishedDate=_extract_published_date(result.get("page_age")),
+         pubdate=result.get("age", ""),
+         thumbnail=thumbnail.get("src", "") if thumbnail and not thumbnail.get("logo") else "",

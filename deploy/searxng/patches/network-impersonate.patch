@@ -1,0 +1,35 @@
+--- a/searx/network/network.py
++++ b/searx/network/network.py
+@@ -58,6 +58,7 @@
+         'proxies',
+         'using_tor_proxy',
+         'max_redirects',
++        'impersonate',
+         'retries',
+         'retry_on_http_error',
+         '_local_addresses_cycle',
+@@ -83,6 +84,7 @@
+         retries: int = 0,
+         retry_on_http_error: bool = False,
+         max_redirects: int = 30,
++        impersonate: str | None = None,
+         logger_name: str = None,  # pyright: ignore[reportArgumentType]
+     ):
+ 
+@@ -97,6 +99,7 @@
+         self.retries = retries
+         self.retry_on_http_error = retry_on_http_error
+         self.max_redirects = max_redirects
++        self.impersonate = impersonate
+         self._local_addresses_cycle = self.get_ipaddress_cycle()
+         self._proxies_cycle = self.get_proxy_cycles()
+         self._clients = {}
+@@ -201,7 +204,7 @@
+     ) -> AsyncClient:
+         verify = self.verify if verify is None else verify
+         max_redirects = self.max_redirects if max_redirects is None else max_redirects
+-        impersonate = impersonate or DEFAULT_IMPERSONATE
++        impersonate = impersonate or self.impersonate or DEFAULT_IMPERSONATE
+         enable_http3 = self.enable_http3 if enable_http3 is None else enable_http3
+         local_address = next(self._local_addresses_cycle)
+         proxies = next(self._proxies_cycle)  # is a tuple so it can be part of the key

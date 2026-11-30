@@ -1,0 +1,6 @@
+# dsh bundle 层：把本插件挂进宿主组合。
+# 只做 insert，不改任何核心行的 config —— 搜索 provider 由 profile 的
+# `- id: web` 行用 `searchProvider: searxng` 选中（见 profile 的 cordis.patch.yml）。
+- insert:
+    - id: web-search-searxng
+      name: '@dsh-external/dsh-web-search-searxng'
