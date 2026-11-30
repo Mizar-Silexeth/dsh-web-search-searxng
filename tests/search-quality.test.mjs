@@ -14,9 +14,11 @@ import {
   isTechnicalGitHubCandidate,
   isRelevantResult,
   normalize,
+  resetEngineHealth,
 } from '../lib/provider.js'
 import {
   DEFAULT_ENRICH,
+  clearEnrichCache,
   enrichSummaries,
   extractReadableText,
   fetchPageSummary,
@@ -25,7 +27,7 @@ import {
   resetEnrichDiagnostics,
   validateFetchURL,
 } from '../lib/enrich.js'
-import { compactQueryVariants, mustHitTerms, rewriteQuery, semanticTerms } from '../lib/rewrite.js'
+import { compactQueryVariants, entityPhrases, entityTerms, mustHitTerms, rewriteQuery, semanticTerms } from '../lib/rewrite.js'
 
 function rawResult(overrides = {}) {
   return {
@@ -110,6 +112,84 @@ test('semantic terms exclude fillers and expose must-hit version/entity terms', 
     mustHitTerms('gpt-4o 0xEC20 Hy4 FLASH-20261113-001 27.2.1 2025 76', identifiers),
     ['gpt-4o', '0xec20', 'hy4', 'flash-20261113-001', '27.2.1'],
   )
+})
+
+test('entity terms preserve case and exclude generic technology words', () => {
+  assert.deepEqual(entityTerms('FBI FLASH ARTEX 2026'), ['FBI', 'FLASH', 'ARTEX'])
+  assert.deepEqual(entityTerms('MemBench LLM memory'), ['MemBench'])
+  assert.deepEqual(entityTerms('DeepSeek Harness GitHub open source'), ['DeepSeek'])
+  assert.deepEqual(entityTerms('RULER benchmark github NVIDIA'), ['RULER', 'NVIDIA'])
+  assert.deepEqual(entityPhrases('DeepSeek Harness GitHub open source'), ['DeepSeek Harness'])
+  assert.deepEqual(entityPhrases('OpenAI sycophancy GPT-4o April 2025'), [])
+})
+
+test('identifier-aware relevance rejects substring and generic-entity false positives', () => {
+  assert.equal(isRelevantResult(
+    'MemBench LLM memory',
+    'https://arxiv.org/abs/2506.21605',
+    'MemBench: Towards More Comprehensive Evaluation on the Memory of LLM-based Agents',
+    'MemBench memory evaluation for LLM agents',
+  ), true)
+  assert.equal(isRelevantResult(
+    'MemBench LLM memory',
+    'https://arxiv.org/abs/2504.06813',
+    'Introducing the Arm-membench Throughput Benchmark',
+    'Arm-membench memory throughput benchmark',
+  ), false)
+  assert.equal(isRelevantResult(
+    'FBI FLASH ARTEX 2026',
+    'https://example.com/fbi',
+    'FBI general news',
+    'FBI official homepage',
+  ), false)
+  assert.equal(isRelevantResult(
+    'FBI FLASH ARTEX 2026',
+    'https://example.com/fbi-flash-artex',
+    'FBI FLASH advisory on ARTEX',
+    'FBI FLASH ARTEX 2026 advisory',
+  ), true)
+  assert.equal(isRelevantResult(
+    'DeepSeek Harness GitHub open source',
+    'https://github.com/example/OpenBiliClaw',
+    'OpenBiliClaw',
+    'DeepSeek Harness integration',
+  ), false)
+  assert.equal(isRelevantResult(
+    'DeepSeek Harness GitHub open source',
+    'https://github.com/example/deepseek-harness-desktop',
+    'deepseek-harness-desktop',
+    'Desktop client for DeepSeek Harness',
+  ), true)
+})
+
+test('normalize avoids duplicate snippet and summary text', () => {
+  const result = normalize({ results: [rawResult({
+    url: 'https://example.com/long',
+    title: 'Long result',
+    content: 'x'.repeat(1000),
+  })] }, 8, 'long result')
+  assert.equal(result.sources[0].summary?.length, 1000)
+  assert.equal(result.sources[0].snippet, undefined)
+})
+
+test('provider applies a global character budget and marks truncation', async () => {
+  await withServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({
+      results: Array.from({ length: 6 }, (_, index) => rawResult({
+        url: `https://example.com/result-${index}`,
+        title: `Result ${index}`,
+        content: `${'result '.repeat(200)} ${index}`,
+      })),
+      unresponsive_engines: [],
+    }))
+  }, async baseURL => {
+    const result = await providerFor(baseURL, { maxTotalChars: 700 }).search({ query: 'result', maxResults: 8 })
+    const total = result.sources.reduce((sum, source) => sum + source.url.length + (source.title?.length ?? 0) + (source.summary?.length ?? source.snippet?.length ?? 0), 0)
+    assert.ok(total <= 700, `total chars ${total}`)
+    assert.equal(result.truncated, true)
+    assert.ok(result.sources.length < 6)
+  })
 })
 
 test('compact query variants keep identifiers and drop generic benchmark words', () => {
@@ -665,7 +745,7 @@ test('explicit GitHub fallback adds site:github.com and accepts relevant direct 
   })
 })
 
-test('explicit GitHub queries fail clearly instead of returning generic web results', async () => {
+test('explicit GitHub queries return an empty no-result response instead of generic web results', async () => {
   await withServer((request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1')
     const engines = url.searchParams.get('engines') ?? ''
@@ -681,13 +761,41 @@ test('explicit GitHub queries fail clearly instead of returning generic web resu
       unresponsive_engines: [],
     }))
   }, async baseURL => {
-    await assert.rejects(
-      providerFor(baseURL, { engines: ['githubhtml', 'brave', 'braveproxy', 'bingrss'] }).search({
-        query: 'RULER benchmark github NVIDIA',
-        maxResults: 8,
-      }),
-      /no relevant results on github\.com/,
-    )
+    const result = await providerFor(baseURL, { engines: ['githubhtml', 'brave', 'braveproxy', 'bingrss'] }).search({
+      query: 'RULER benchmark github NVIDIA',
+      maxResults: 8,
+    })
+    assert.equal(result.sources.length, 0)
+    assert.match(result.content ?? '', /No relevant results/)
+  })
+})
+
+test('reachable engines with no relevant candidates return a successful empty result', async () => {
+  await withServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({
+      results: [rawResult({ url: 'https://example.com/unrelated', title: 'Unrelated page', content: 'unrelated content' })],
+      unresponsive_engines: [],
+    }))
+  }, async baseURL => {
+    const result = await providerFor(baseURL).search({ query: 'UniqueEntity 42', maxResults: 8 })
+    assert.equal(result.sources.length, 0)
+    assert.match(result.content ?? '', /No relevant results/)
+    assert.equal(result.truncated, false)
+  })
+})
+
+test('legitimate empty upstream results return a successful empty response', async () => {
+  let hits = 0
+  await withServer((_request, response) => {
+    hits += 1
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({ results: [], unresponsive_engines: [] }))
+  }, async baseURL => {
+    const result = await providerFor(baseURL).search({ query: 'empty upstream probe', maxResults: 8 })
+    assert.equal(hits, 1)
+    assert.equal(result.sources.length, 0)
+    assert.match(result.content ?? '', /No relevant results/)
   })
 })
 
@@ -882,8 +990,55 @@ test('paper queries try crossref before Brave when arxiv and GitHub are insuffic
   })
 })
 
+test('page enrichment caches successful results and singleflights concurrent requests', async () => {
+  clearEnrichCache()
+  resetEnrichDiagnostics()
+  const originalFetch = globalThis.fetch
+  let hits = 0
+  let release = () => {}
+  const gate = new Promise(resolve => { release = resolve })
+  globalThis.fetch = async () => {
+    hits += 1
+    await gate
+    return new Response('<html><body><article><p>This is a sufficiently long article body with enough detail to pass the enrichment quality checks. It contains several sentences and useful information for the reader. The first sentence explains the main topic clearly and provides context. The second sentence adds technical detail and evidence. The third sentence concludes with a practical recommendation for developers.</p></article></body></html>', {
+      status: 200,
+      headers: { 'content-type': 'text/html' },
+    })
+  }
+  try {
+    const options = { top: 1, timeoutMs: 1_000, maxChars: 800, budgetMs: 2_000 }
+    const url = 'https://example.com/article'
+    const firstPromise = fetchPageSummary(url, options)
+    await Promise.resolve()
+    const secondPromise = fetchPageSummary(url, options)
+    release()
+    const [first, second] = await Promise.all([firstPromise, secondPromise])
+    assert.equal(first, second)
+    assert.equal(hits, 1)
+    const third = await fetchPageSummary(url, options)
+    assert.equal(third, first)
+    assert.equal(hits, 1)
+    const diagnostics = getEnrichDiagnostics()
+    assert.equal(diagnostics.singleflightHits, 1)
+    assert.equal(diagnostics.cacheHits, 1)
+    assert.equal(diagnostics.cacheWrites, 1)
+  } finally {
+    globalThis.fetch = originalFetch
+    clearEnrichCache()
+  }
+})
+
 test('enrichment defaults are back to 4s per page and 5s total', () => {
   assert.deepEqual(DEFAULT_ENRICH, { top: 2, timeoutMs: 4_000, maxChars: 800, budgetMs: 5_000 })
+})
+
+test('readable text preserves headings, lists, and fenced code', () => {
+  const html = '<html><body><article><h1>Guide</h1><p>First paragraph with enough detail to be useful.</p><ul><li>Install the package</li><li>Run the command</li></ul><pre><code>npm install example\nnode index.js</code></pre></article></body></html>'
+  const text = extractReadableText(html, 2000)
+  assert.match(text, /# Guide/)
+  assert.match(text, /- Install the package/)
+  assert.match(text, /```/)
+  assert.match(text, /npm install example/)
 })
 
 test('readable text removes HTML tags longer than 600 characters', () => {
@@ -1001,6 +1156,7 @@ test('fetchRaw network failures still obey the retry deadline', async () => {
 })
 
 test('unresponsive engine errors are not retried', async () => {
+  resetEngineHealth()
   let hits = 0
   await withServer((_request, response) => {
     hits += 1
@@ -1019,7 +1175,42 @@ test('unresponsive engine errors are not retried', async () => {
   })
 })
 
+test('failed engines enter cooldown and are skipped on the next routed search', async () => {
+  resetEngineHealth()
+  const seen = []
+  await withServer((request, response) => {
+    const url = new URL(request.url, 'http://127.0.0.1')
+    const engines = url.searchParams.get('engines') ?? ''
+    seen.push(engines)
+    response.writeHead(200, { 'content-type': 'application/json' })
+    if (engines === 'brave') {
+      response.end(JSON.stringify({ results: [], unresponsive_engines: [['brave', 'Suspended: too many requests']] }))
+      return
+    }
+    response.end(JSON.stringify({
+      results: [rawResult({
+        url: 'https://example.com/brave-cooldown-probe',
+        title: 'brave cooldown probe',
+        content: 'brave cooldown probe result',
+        engine: 'braveproxy',
+        engines: ['braveproxy'],
+      })],
+      unresponsive_engines: [],
+    }))
+  }, async baseURL => {
+    const failingProvider = providerFor(baseURL, { engines: ['brave'] })
+    await assert.rejects(failingProvider.search({ query: 'brave cooldown probe', maxResults: 8 }), /engines unresponsive/)
+    const secondSearchStart = seen.length
+    const provider = providerFor(baseURL, { engines: ['brave', 'braveproxy'] })
+    const result = await provider.search({ query: 'brave cooldown probe', maxResults: 8 })
+    assert.equal(result.sources.length, 1)
+    assert.deepEqual(seen.slice(secondSearchStart), ['braveproxy'])
+  })
+  resetEngineHealth()
+})
+
 test('successful Brave queries are cached and do not hit upstream twice', async () => {
+  resetEngineHealth()
   let hits = 0
   await withServer((_request, response) => {
     hits += 1
@@ -1099,6 +1290,7 @@ test('HTTP 4xx responses other than 429 are not retried', async () => {
 })
 
 test('Brave and braveproxy fetchRaw calls share one serialized queue', async () => {
+  resetEngineHealth()
   const starts = []
   await withServer((_request, response) => {
     starts.push(Date.now())

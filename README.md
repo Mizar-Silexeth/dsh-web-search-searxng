@@ -163,6 +163,7 @@ Full engine set:
     timeoutMs: 15000
     retryBudgetMs: 30000
     maxResults: 8
+    maxTotalChars: 12000
     language: auto
     safeSearch: 0
     engines:
@@ -190,6 +191,7 @@ Full engine set:
 | `timeoutMs` | `15000` | Single upstream attempt timeout |
 | `retryBudgetMs` | `30000` | Total retry budget |
 | `maxResults` | `8` | Result limit |
+| `maxTotalChars` | `12000` | Global character budget across titles, URLs, and summaries |
 | `language` | `auto` | Search language |
 | `safeSearch` | `0` | Safe-search level |
 | `engines` | `[]` | Empty uses built-in routing |
@@ -215,25 +217,27 @@ Local-LLM distillation is optional. To enable it, run an OpenAI-compatible local
 | General English/mixed | Brave → proxy fallback → Bing |
 | Pure Chinese | Bing RSS |
 
-Specialised sources are tried first. If they cannot produce a relevant result, the provider falls back or returns an explicit error — it does not silently return unrelated generic results.
+Specialised sources are tried first. If they cannot produce a relevant result, the provider falls back or returns a successful empty `sources: []` response — it never silently returns unrelated generic results.
 
 ---
 
 ## Quality and safety
 
 - **Real-query evaluation** — tested against historical DSH searches, not only synthetic examples.
-- **Strict relevance** — entity/version coverage is required; no all-irrelevant fallback.
+- **Strict relevance** — entity/version coverage is required; identifier-aware matching avoids substring false positives such as `MemBench` → `Arm-membench`.
 - **Strict `site:`** — off-site results are never presented as on-site results.
-- **Bounded latency** — serialised queues, caching, and a 30-second total deadline.
+- **Bounded latency** — serialised queues, graded engine cooldowns, caching, and a 30-second total deadline.
+- **Agent-sized output** — snippet/summary deduplication plus a global `maxTotalChars` budget.
+- **Useful page text** — lightweight extraction preserves headings, lists, and fenced code.
+- **Page cache + singleflight** — repeated enrichment requests reuse a bounded 5-minute cache and share in-flight fetches.
 - **SSRF-safe enrichment** — DNS checks, private-range blocking, per-hop redirect validation, and a 2 MiB body limit.
-- **Observable failures** — empty, timeout, rate-limit, and malformed responses are reported explicitly.
+- **Honest empty results** — reachable engines with no relevant candidates return `sources: []`; network failures remain errors.
 
 Current verification:
 
-- Strict regression suite: **11/11**
-- Representative historical queries: **11/12 mechanical**, **10/12 after manual irrelevant-result removal**
-- `site:` violations: **0**
-- Unit tests: **49/49**
+- Unit tests: **58/58**
+- Latest strict regression: **10/11** (the remaining miss was latency-only; results were relevant)
+- Historical 12-query evaluation: **9/12** in the latest upstream-variable run; failures were 30-second deadline cases, not off-site leakage
 
 Details: [docs/SEARCH_QUALITY.md](docs/SEARCH_QUALITY.md)
 
@@ -243,11 +247,17 @@ Details: [docs/SEARCH_QUALITY.md](docs/SEARCH_QUALITY.md)
 
 ### `configured web provider "searxng" is not registered`
 
-The package is installed but the bundle is not active. Add `@dsh-external/dsh-web-search-searxng` to `dsh.profile.bundles` and restart DSH.
+The package is installed but the bundle is not active. Check that:
 
-### `no relevant results`
+1. `@dsh-external/dsh-web-search-searxng` is in `dsh.profile.bundles`.
+2. A `link:` dependency still points to an existing directory.
+3. The runtime entry `lib/index.cjs` exists. Version 0.2.0 ships a CommonJS bundle because DSH's hot-reload path can reject ESM entries with `ERR_REQUIRE_CYCLE_MODULE`.
 
-Check that the expected engines are enabled:
+Then reload the plugin entry. A full DSH restart is not required.
+
+### `No relevant results`
+
+This is a successful empty response, not a network failure. Check that the expected engines are enabled:
 
 ```bash
 curl http://127.0.0.1:8888/config
@@ -308,7 +318,7 @@ lib/                 Built JavaScript and type declarations
 scripts/             Build, typecheck, and quality regression scripts
 tests/               Unit and regression tests
 deploy/searxng/      Example settings, custom engines, compatibility patches
-docs/                Architecture and quality notes
+docs/                Architecture, quality, and benchmark notes
 ```
 
 ---

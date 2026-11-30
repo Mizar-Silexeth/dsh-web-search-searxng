@@ -44,6 +44,8 @@ export interface Config {
   retryBudgetMs?: number
   /** 默认返回条数上限（`dsh-tool-web` 会再按 `maxResults` 截一次）。默认 8。 */
   maxResults?: number
+  /** 返回给模型的总字符预算（标题/URL/摘要合计），默认 12000。 */
+  maxTotalChars?: number
   /** 传给 SearXNG 的语言；`auto` = 让它自己判定。默认 `auto`。 */
   language?: string
   /** 安全搜索：0 关 / 1 中 / 2 严。默认 0（本机自用）。 */
@@ -73,6 +75,7 @@ export const Config: z<Config> = z.object({
   timeoutMs: z.number().default(15_000),
   retryBudgetMs: z.number().default(30_000),
   maxResults: z.number().default(8),
+  maxTotalChars: z.number().default(12_000),
   language: z.string().default('auto'),
   safeSearch: z.number().default(0),
   engines: z.array(z.string()).default([]),
@@ -119,6 +122,9 @@ export function apply(ctx: Context, config: Config): void {
   if (!Number.isInteger(resolved.maxResults) || resolved.maxResults < 1 || resolved.maxResults > 50) {
     throw new Error('web-search-searxng: maxResults must be an integer between 1 and 50')
   }
+  if (!Number.isInteger(resolved.maxTotalChars) || resolved.maxTotalChars < 256 || resolved.maxTotalChars > 200_000) {
+    throw new Error('web-search-searxng: maxTotalChars must be an integer between 256 and 200000')
+  }
   if (![0, 1, 2].includes(resolved.safeSearch)) {
     throw new Error('web-search-searxng: safeSearch must be 0, 1, or 2')
   }
@@ -141,6 +147,7 @@ export function apply(ctx: Context, config: Config): void {
     timeoutMs: resolved.timeoutMs,
     retryBudgetMs: resolved.retryBudgetMs,
     maxResults: resolved.maxResults,
+    maxTotalChars: resolved.maxTotalChars,
     language: resolved.language,
     safeSearch: resolved.safeSearch,
     ...(engines === undefined ? {} : { engines }),

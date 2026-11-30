@@ -67,4 +67,11 @@ fi
 
 echo "=== Compiling src → lib ==="
 "$TSC" -p tsconfig.json
+echo "=== Building CommonJS runtime bundle ==="
+ESBUILD="$CHECKOUT/node_modules/.bin/esbuild"
+if [ ! -x "$ESBUILD" ]; then
+  echo "build: esbuild not found at $ESBUILD" >&2
+  exit 1
+fi
+"$ESBUILD" src/index.ts --bundle --platform=node --format=cjs --target=node22 --outfile=lib/index.cjs --external:cordis --external:schemastery --sourcemap
 echo "=== Build complete ==="

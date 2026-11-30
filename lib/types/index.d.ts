@@ -36,6 +36,8 @@ export interface Config {
     retryBudgetMs?: number;
     /** 默认返回条数上限（`dsh-tool-web` 会再按 `maxResults` 截一次）。默认 8。 */
     maxResults?: number;
+    /** 返回给模型的总字符预算（标题/URL/摘要合计），默认 12000。 */
+    maxTotalChars?: number;
     /** 传给 SearXNG 的语言；`auto` = 让它自己判定。默认 `auto`。 */
     language?: string;
     /** 安全搜索：0 关 / 1 中 / 2 严。默认 0（本机自用）。 */

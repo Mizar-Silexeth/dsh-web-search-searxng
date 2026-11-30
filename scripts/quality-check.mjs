@@ -20,7 +20,9 @@
  *
  * 退出码：全通过 0，有失败 1（便于挂进 CI 或 cron）。
  */
-import { SearxngSearchProvider } from '../lib/provider.js'
+import { SearxngSearchProvider, resetEngineHealth } from '../lib/provider.js'
+
+resetEngineHealth()
 
 const argv = process.argv.slice(2)
 const baseURL = (() => {
@@ -61,6 +63,7 @@ let failures = 0
 const rows = []
 for (const testCase of CASES) {
   const startedAt = performance.now()
+  resetEngineHealth()
   try {
     const result = await provider.search({ query: testCase.query, maxResults: 8 })
     const elapsed = Math.round(performance.now() - startedAt)

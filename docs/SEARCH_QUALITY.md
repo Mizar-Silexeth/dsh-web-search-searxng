@@ -54,3 +54,34 @@ node scripts/quality-check.mjs --base http://127.0.0.1:8888 --delay-ms 5000
 ```
 
 The historical query corpus itself is not published because it contains local session metadata.
+
+## 0.2.0 benchmark-driven update
+
+Version 0.2.0 compared the provider with high-star AI search, agent-search, and retrieval projects, then implemented only changes that were locally measurable or clearly improved the agent contract.
+
+Implemented:
+
+- identifier-aware relevance matching and entity-phrase checks;
+- global result character budget and snippet/summary deduplication;
+- successful empty-result semantics;
+- bounded page cache and singleflight enrichment;
+- Markdown-preserving extraction for headings, lists, and code;
+- graded engine cooldowns that do not turn one upstream failure into a hard outage;
+- shorter per-engine timeouts and bounded paper/technical query variants;
+- npm TLS fingerprint/CA configuration;
+- CommonJS runtime bundle for reliable DSH hot reload.
+
+Latest local evidence:
+
+| Check | Result |
+|---|---:|
+| Unit tests | 58/58 |
+| Build + typecheck | pass |
+| 11-query strict regression | 10/11 |
+| Remaining strict miss | latency-only, relevant results returned |
+| Historical 12-query run | 9/12 |
+| Historical failures | three 30-second deadline cases during upstream variance |
+| End-to-end provider registration | pass |
+| `/healthz` keepalive probe | 200, ~3 ms |
+
+The historical failures are kept in the record rather than hidden. They were caused by npm TLS/timeouts and slow upstream routes; npm TLS was fixed and the affected package/paper queries were re-tested successfully through `web_search`.

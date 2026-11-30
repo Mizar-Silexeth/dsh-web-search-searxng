@@ -38,7 +38,11 @@ export interface EnrichDiagnostics {
     blocked: number;
     oversized: number;
     redirects: number;
+    cacheHits: number;
+    cacheWrites: number;
+    singleflightHits: number;
 }
+export declare function clearEnrichCache(): void;
 export declare function getEnrichDiagnostics(): EnrichDiagnostics;
 export declare function resetEnrichDiagnostics(): void;
 /** 判断主机名/IP 字面量是否属于回环、私网、链路本地、保留或组播地址。 */
@@ -60,7 +64,7 @@ export declare function trimLeadingNavigation(text: string): string;
  * 命中就当作抽取失败——宁可保留原 snippet，也不给模型一段菜单。
  */
 export declare function looksLikeNavigation(text: string): boolean;
-/** 抓一个页面并抽正文；失败返回 undefined（调用方保留原 snippet）。 */
+/** 带 TTL 缓存与 singleflight 的页面富化入口。 */
 export declare function fetchPageSummary(url: string, options: EnrichOptions, signal?: AbortSignal): Promise<string | undefined>;
 /**
  * 并行富化前 `options.top` 条结果。返回与输入等长的数组，抓不到的为 undefined。

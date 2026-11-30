@@ -19,7 +19,7 @@ import { DEFAULT_DISTILL, distillQueries } from './distill.js'
 import type { DistillOptions } from './distill.js'
 import { DEFAULT_ENRICH, enrichSummaries } from './enrich.js'
 import type { EnrichOptions } from './enrich.js'
-import { compactQueryVariants, mustHitTerms, rewriteQuery, semanticTerms } from './rewrite.js'
+import { compactQueryVariants, entityPhrases, entityTerms, mustHitTerms, rewriteQuery, semanticTerms } from './rewrite.js'
 
 /** 与 `@deepseek-ai/dsh-web` 的 `WebSearchSource` 结构一致（结构化类型，不引入该包）。 */
 export interface SearchSource {
@@ -63,6 +63,8 @@ export interface SearxngOptions {
   readonly retryBudgetMs?: number
   /** 未显式要求时的结果条数上限。 */
   readonly maxResults: number
+  /** 返回给模型的总字符预算（标题/URL/摘要合计），默认 12000。 */
+  readonly maxTotalChars?: number
   /** 传给 SearXNG 的 `language`；`auto` 表示让它自行判定。 */
   readonly language: string
   /** 0 = 不过滤，1 = 中等，2 = 严格。 */
@@ -124,6 +126,7 @@ const ENGINE_WEIGHT: Readonly<Record<string, number>> = {
 const DEFAULT_ENGINE_WEIGHT = 0.8
 
 const MAX_RETRY_BUDGET_MS = 30_000
+const DEFAULT_MAX_TOTAL_CHARS = 12_000
 const SEARCH_TOTAL_TIMEOUT_MS = 30_000
 const BRAVE_REDIRECT_BASE = 'https://search.brave.com'
 const DEFAULT_ENGINES = ['bingrss', 'brave', 'braveproxy', 'googlenews', 'githubhtml', 'githubproxy', 'npmsearch', 'crossref', 'arxiv'] as const
@@ -186,7 +189,9 @@ const BRAVE_MIN_INTERVAL_MS = 1_400
 const GITHUB_MIN_INTERVAL_MS = 800
 const QUERY_CACHE_TTL_MS = 5 * 60_000
 const QUERY_CACHE_MAX_ENTRIES = 200
+const ENGINE_COOLDOWN_MS = 30_000
 const queryCache = new Map<string, { expiresAt: number; body: RawResponse }>()
+const engineHealth = new Map<string, { failures: number; until: number }>()
 let braveQueue: Promise<void> = Promise.resolve()
 let lastBraveRequestAt = 0
 let githubQueue: Promise<void> = Promise.resolve()
@@ -194,6 +199,35 @@ let lastGitHubRequestAt = 0
 
 function delay(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+function isEngineCoolingDown(engine: string): boolean {
+  const health = engineHealth.get(engine)
+  if (health === undefined) return false
+  if (health.until <= Date.now()) {
+    engineHealth.delete(engine)
+    return false
+  }
+  return true
+}
+
+function markEngineFailure(engine: string): void {
+  const previous = engineHealth.get(engine)
+  const failures = (previous?.failures ?? 0) + 1
+  const cooldown = failures >= 2 ? ENGINE_COOLDOWN_MS : 5_000
+  engineHealth.set(engine, { failures, until: Date.now() + cooldown })
+}
+
+function markEngineSuccess(engine: string): void {
+  engineHealth.delete(engine)
+}
+
+export function resetEngineHealth(): void {
+  engineHealth.clear()
+}
+
+export function getEngineHealth(): Array<[string, { failures: number; until: number }]> {
+  return [...engineHealth.entries()]
 }
 
 /** 所有包含 Brave 的 fetchRaw 共用一把模块级锁，并限制启动间隔。 */
@@ -400,6 +434,27 @@ function compactSeparators(value: string): string {
   return value.toLowerCase().replace(/[-_.\s]+/g, '')
 }
 
+function matchesEntityTerm(value: string, term: string): boolean {
+  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const regex = new RegExp(`(^|[^a-z0-9])${escaped}([^a-z0-9]|$)`, 'gi')
+  const mixedCase = /[a-z]/.test(term) && /[A-Z]/.test(term)
+  for (const match of value.matchAll(regex)) {
+    const index = match.index ?? 0
+    const matched = match[0]
+    const prefix = matched[0] ?? ''
+    // MemBench 不应命中 Arm-membench；但 deepseek-harness 这类下划线/连字符
+    // 分隔的合法标识仍允许匹配。
+    if (mixedCase && (prefix === '-' || prefix === '_') && /^[a-z]/.test(matched.slice(prefix.length))) continue
+    return true
+  }
+  return false
+}
+
+function matchesEntityPhrase(value: string, phrase: string): boolean {
+  return value.toLowerCase().includes(phrase.toLowerCase())
+    || compactSeparators(value).includes(compactSeparators(phrase))
+}
+
 export function relevanceScore(tokens: readonly string[], title: string, text: string): number {
   if (tokens.length === 0) return 1
   const t = title.toLowerCase()
@@ -534,6 +589,18 @@ export function isRelevantResult(query: string, url: string, title: string, text
   }
   if (isGitHub && !mustHit.some(githubMatch)) return false
   if (!isGitHub && isExplicitGitHubQuery(query) && !mustHit.some(titleMatch)) return false
+  const entityValues = isGitHub ? [title, path] : [title, text, path]
+  const entities = entityTerms(query)
+  const requiredEntities = entities.slice(0, 1)
+  // 全大写标题式查询（FBI FLASH ARTEX）要求所有实体；普通句子只要求首实体，
+  // 避免 RULER benchmark ... NVIDIA 因结果未提 NVIDIA 被误杀。
+  if (!/[a-z]/.test(query)) requiredEntities.push(...entities.slice(1))
+  for (const entity of requiredEntities) {
+    if (!entityValues.some(value => matchesEntityTerm(value, entity))) return false
+  }
+  for (const phrase of entityPhrases(query)) {
+    if (!entityValues.some(value => matchesEntityPhrase(value, phrase))) return false
+  }
   const relevanceText = isGitHub ? `${x} ${path}` : x
   const hits = terms.filter(term => hasToken(t, term) || hasToken(relevanceText, term) || (isGitHub && githubMatch(term))).length
   if (hits === 0) return false
@@ -645,7 +712,8 @@ function fold(kept: Candidate[], totalRanked: number, body: RawResponse): Search
   const sources: SearchSource[] = kept.map(candidate => ({
     url: candidate.url,
     ...(candidate.title === undefined ? {} : { title: candidate.title }),
-    ...(candidate.snippet === undefined ? {} : { snippet: candidate.snippet }),
+    // 有富化正文时不再重复返回前 320 字 snippet；没有正文时才保留搜索摘录。
+    ...(candidate.summary === undefined && candidate.snippet !== undefined ? { snippet: candidate.snippet } : {}),
     ...(candidate.summary === undefined ? {} : { summary: candidate.summary }),
     ...(candidate.publishedAt === undefined ? {} : { publishedAt: candidate.publishedAt }),
   }))
@@ -663,6 +731,44 @@ function fold(kept: Candidate[], totalRanked: number, body: RawResponse): Search
     sources,
     truncated: totalRanked > kept.length,
   }
+}
+
+/** 按总字符预算裁剪结果；优先保留高排名来源，超限时先裁正文再减少来源。 */
+function applyResultBudget(result: SearchResult, maxTotalChars: number): SearchResult {
+  const budget = Math.max(256, maxTotalChars)
+  let used = result.content?.length ?? 0
+  const sources: SearchSource[] = []
+  let truncated = result.truncated
+
+  for (const source of result.sources) {
+    const fixed = source.url.length + (source.title?.length ?? 0) + (source.publishedAt?.length ?? 0)
+    const remaining = budget - used - fixed
+    if (remaining < 80) {
+      if (sources.length === 0) {
+        sources.push({
+          url: source.url,
+          ...(source.title === undefined ? {} : { title: source.title }),
+          ...(source.publishedAt === undefined ? {} : { publishedAt: source.publishedAt }),
+        })
+        used += fixed
+      }
+      truncated = true
+      break
+    }
+    const text = source.summary ?? source.snippet ?? ''
+    if (text.length > remaining) {
+      const clipped = `${text.slice(0, Math.max(0, remaining - 1))}…`
+      sources.push(source.summary === undefined ? { ...source, snippet: clipped } : { ...source, summary: clipped })
+      used += fixed + clipped.length
+      truncated = true
+      break
+    }
+    sources.push(source)
+    used += fixed + text.length
+  }
+
+  if (sources.length < result.sources.length) truncated = true
+  return { ...result, sources, truncated }
 }
 
 /**
@@ -764,14 +870,14 @@ export function normalize(body: RawResponse, maxResults: number, query = ''): Se
       candidate.engines.has('brave') || candidate.engines.has('braveproxy') || matchesSite(candidate.url, sites),
     )
     if (onSite.length === 0) {
-      throw new Error(`web-search-searxng: no relevant results on ${sites.join(', ')} for "${query}"`)
+      throw new NoRelevantResultsError(`web-search-searxng: no relevant results on ${sites.join(', ')} for "${query}"`)
     }
     const ranked = onSite.sort((a, b) => rankScore(b) - rankScore(a) || a.url.localeCompare(b.url))
     return finish(ranked, maxResults, body)
   }
 
   if (relevant.length === 0) {
-    throw new Error(`web-search-searxng: no relevant results for "${query}"`)
+    throw new NoRelevantResultsError(`web-search-searxng: no relevant results for "${query}"`)
   }
 
   const ranked = relevant.sort((a, b) => rankScore(b) - rankScore(a) || a.url.localeCompare(b.url))
@@ -805,6 +911,9 @@ class RetryableEmptyError extends Error {}
 
 /** 合法 HTTP 200 但 0 条：立即返回外层，避免对每个空变体做 5 次重试。 */
 class EmptyResultsError extends Error {}
+
+/** 引擎可达但过滤后没有相关结果：与网络/限流故障区分。 */
+class NoRelevantResultsError extends Error {}
 
 /** 引擎明确限流/暂停等错误：重试只会放大上游压力。 */
 class NonRetryableEngineError extends Error {}
@@ -893,12 +1002,11 @@ export class SearxngSearchProvider implements SearchProvider {
             Math.min(this.options.timeoutMs, remaining),
             engines,
           )
-          if (!Array.isArray(body.unresponsive_engines) || body.unresponsive_engines.length === 0) {
+          if (Array.isArray(body.results) && body.results.length > 0 && (!Array.isArray(body.unresponsive_engines) || body.unresponsive_engines.length === 0)) {
             writeQueryCache(cacheKey, body)
           }
           return body
         } catch (error) {
-          if (error instanceof EmptyResultsError) throw error
           lastError = error
           if (error instanceof NonRetryableEngineError || signal?.aborted === true) break
           const backoff = 400 * 2 ** (attempt - 1)
@@ -934,7 +1042,13 @@ export class SearxngSearchProvider implements SearchProvider {
     url.searchParams.set('format', 'json')
     url.searchParams.set('safesearch', String(this.options.safeSearch))
     url.searchParams.set('language', this.options.language)
-    const routedEngines = engines ?? enginesForQuery(query, this.options.engines)
+    const requestedEngines = engines ?? enginesForQuery(query, this.options.engines)
+    const availableEngines = requestedEngines?.filter(engine => !isEngineCoolingDown(engine))
+    if (availableEngines !== undefined && availableEngines.length === 0 && requestedEngines !== undefined && requestedEngines.length === 1) {
+      throw new NonRetryableEngineError(`web-search-searxng: engine is cooling down: ${requestedEngines[0]}`)
+    }
+    // 多引擎全部冷却时仍按原路由请求一次，避免熔断机制把搜索变成硬失败。
+    const routedEngines = availableEngines !== undefined && availableEngines.length > 0 ? availableEngines : requestedEngines
     const engineQuery = routedEngines?.length === 1 && routedEngines[0] === 'githubhtml'
       ? query.replace(/\bsite:github\.com\s*/i, ' ').replace(/\s+/g, ' ').trim()
       : query
@@ -969,6 +1083,9 @@ export class SearxngSearchProvider implements SearchProvider {
         )
       }
       if (!response.ok) {
+        if (response.status === 429 || response.status >= 500) {
+          for (const engine of routedEngines ?? []) markEngineFailure(engine)
+        }
         const detail = await response.text().catch(() => '')
         const message =
           `web-search-searxng: SearXNG returned HTTP ${response.status}` +
@@ -984,14 +1101,19 @@ export class SearxngSearchProvider implements SearchProvider {
       } catch (error) {
         throw new Error(`web-search-searxng: SearXNG returned non-JSON body — ${String(error)}`)
       }
-      if (!Array.isArray(body.results) || body.results.length === 0) {
-        if (Array.isArray(body.unresponsive_engines) && body.unresponsive_engines.length > 0) {
-          throw new NonRetryableEngineError(
-            `web-search-searxng: engines unresponsive for "${query}": ${JSON.stringify(body.unresponsive_engines).slice(0, 300)}`,
-          )
-        }
-        throw new EmptyResultsError(`empty results for "${query}"`)
+      if (!Array.isArray(body.results)) {
+        throw new Error(`web-search-searxng: SearXNG returned invalid results shape for "${query}"`)
       }
+      if (body.results.length === 0 && Array.isArray(body.unresponsive_engines) && body.unresponsive_engines.length > 0) {
+        for (const entry of body.unresponsive_engines) {
+          const name = Array.isArray(entry) ? entry[0] : entry
+          if (typeof name === 'string') markEngineFailure(name)
+        }
+        throw new NonRetryableEngineError(
+          `web-search-searxng: engines unresponsive for "${query}": ${JSON.stringify(body.unresponsive_engines).slice(0, 300)}`,
+        )
+      }
+      for (const engine of routedEngines ?? []) markEngineSuccess(engine)
       return body
     } finally {
       clearTimeout(timer)
@@ -1096,12 +1218,20 @@ export class SearxngSearchProvider implements SearchProvider {
           : errors[0] instanceof Error ? errors[0].message : String(errors[0] ?? 'unknown error')
         throw new Error(`web-search-searxng: all queries failed within retry budget — ${detail}`)
       }
-      const result = normalize(mergeBodies(bodies), maxResults, normalizeQuery)
+      let result: SearchResult
+      try {
+        result = normalize(mergeBodies(bodies), maxResults, normalizeQuery)
+      } catch (error) {
+        if (error instanceof NoRelevantResultsError) {
+          return { content: `No relevant results found for "${query}".`, sources: [], truncated: false }
+        }
+        throw error
+      }
       const enriched = await this.enrich(result, query, searchSignal)
       if (enriched.sources.length === 0) {
-        throw new Error(`web-search-searxng: no results for "${query}" (engines reachable but returned nothing)`)
+        return { content: `No relevant results found for "${query}".`, sources: [], truncated: false }
       }
-      return enriched
+      return applyResultBudget(enriched, this.options.maxTotalChars ?? DEFAULT_MAX_TOTAL_CHARS)
     }
     const compactVariants = (order: 'default' | 'paper' = 'default'): string[] => {
       const out: string[] = []
@@ -1116,8 +1246,8 @@ export class SearxngSearchProvider implements SearchProvider {
       return out
     }
 
-    const runGitHubPrimary = async (threshold = 2): Promise<{ bodies: RawResponse[]; errors: unknown[] }> => {
-      const variants = compactVariants()
+    const runGitHubPrimary = async (threshold = 2, maxVariants = Number.POSITIVE_INFINITY): Promise<{ bodies: RawResponse[]; errors: unknown[] }> => {
+      const variants = compactVariants().slice(0, maxVariants)
       const primaryQueries = variants.length > 0 ? variants : queries
       let primary: { bodies: RawResponse[]; errors: unknown[] } = { bodies: [], errors: [] }
       if (available.includes('githubhtml')) {
@@ -1141,8 +1271,9 @@ export class SearxngSearchProvider implements SearchProvider {
     // 1) GitHub/代码主路：紧凑变体顺序打 githubhtml，不足再打 githubproxy；>=2 条相关直链即停止。
     if (!isStrongCodePaperQuery(query) && (isGitHubCandidate(query) || isTechnicalGitHubCandidate(query)) && (available.includes('githubhtml') || available.includes('githubproxy'))) {
       const explicitGitHub = isExplicitGitHubQuery(query)
-      const threshold = (explicitGitHub || isTechnicalGitHubCandidate(query)) ? 1 : 2
-      const primary = await runGitHubPrimary(threshold)
+      const technical = isTechnicalGitHubCandidate(query)
+      const threshold = (explicitGitHub || technical) ? 1 : 2
+      const primary = await runGitHubPrimary(threshold, technical ? 1 : Number.POSITIVE_INFINITY)
       const combined = {
         bodies: [...(packagePrimary?.bodies ?? []), ...primary.bodies],
         errors: [...(packagePrimary?.errors ?? []), ...primary.errors],
@@ -1158,7 +1289,7 @@ export class SearxngSearchProvider implements SearchProvider {
           return await finalize(fallback.bodies, fallback.errors, siteQuery)
         } catch (error) {
           if (fallback.bodies.length === 0 || /no relevant/i.test(String(error))) {
-            throw new Error(`web-search-searxng: no relevant results on github.com for "${query}"`)
+            throw new NoRelevantResultsError(`web-search-searxng: no relevant results on github.com for "${query}"`)
           }
           throw error
         }
@@ -1176,7 +1307,7 @@ export class SearxngSearchProvider implements SearchProvider {
     if (isPaperQuery(query)) {
       let primary: { bodies: RawResponse[]; errors: unknown[] } = { bodies: [], errors: [] }
       if (available.includes('arxiv')) {
-        const variants = compactVariants('paper')
+        const variants = compactVariants('paper').slice(0, 2)
         const primaryJobs: Job[] = (variants.length > 0 ? variants : queries).map(q => ({ query: q, engines: ['arxiv'] }))
         primary = await runJobsSequential(primaryJobs, 1)
         const arxivDirect = [...(packagePrimary?.bodies ?? []), ...primary.bodies]
@@ -1188,7 +1319,7 @@ export class SearxngSearchProvider implements SearchProvider {
       if (enough(direct, githubThreshold)) return finalize(direct, [...(packagePrimary?.errors ?? []), ...githubPrimary.errors])
       let crossrefPrimary: { bodies: RawResponse[]; errors: unknown[] } = { bodies: [], errors: [] }
       if (available.includes('crossref')) {
-        const variants = compactVariants('paper')
+        const variants = compactVariants('paper').slice(0, 2)
         const crossrefJobs: Job[] = (variants.length > 0 ? variants : queries).map(q => ({ query: q, engines: ['crossref'] }))
         crossrefPrimary = await runJobsSequential(crossrefJobs, 1)
         const crossrefDirect = [...(packagePrimary?.bodies ?? []), ...crossrefPrimary.bodies]

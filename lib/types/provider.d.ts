@@ -54,6 +54,8 @@ export interface SearxngOptions {
     readonly retryBudgetMs?: number;
     /** 未显式要求时的结果条数上限。 */
     readonly maxResults: number;
+    /** 返回给模型的总字符预算（标题/URL/摘要合计），默认 12000。 */
+    readonly maxTotalChars?: number;
     /** 传给 SearXNG 的 `language`；`auto` 表示让它自行判定。 */
     readonly language: string;
     /** 0 = 不过滤，1 = 中等，2 = 严格。 */
@@ -80,6 +82,11 @@ export declare function isPackageQuery(query: string): boolean;
 export declare function isStrongCodePaperQuery(query: string): boolean;
 /** 论文查询：显式 arxiv/paper/论文，或没有疑问词的长英文标题式查询。 */
 export declare function isPaperQuery(query: string): boolean;
+export declare function resetEngineHealth(): void;
+export declare function getEngineHealth(): Array<[string, {
+    failures: number;
+    until: number;
+}]>;
 /**
  * 查询路由：未显式配置 engines 时使用内置默认集，再按 site/news/语言裁剪，
  * 避免把全部引擎无差别并发到每个查询。

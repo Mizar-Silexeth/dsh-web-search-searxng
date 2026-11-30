@@ -42,7 +42,7 @@ engines:
     engine: brave
     shortcut: br
     disabled: false
-    timeout: 8.0
+    timeout: 5.0
     max_connections: 2
     retries: 0
     retry_on_http_error: false
@@ -56,7 +56,7 @@ engines:
     engine: brave
     shortcut: brp
     disabled: false
-    timeout: 12.0
+    timeout: 8.0
     max_connections: 2
     retries: 0
     retry_on_http_error: false
@@ -72,7 +72,7 @@ engines:
     engine: githubhtml
     shortcut: "!gh"
     disabled: false
-    timeout: 20.0
+    timeout: 6.0
     max_connections: 2
     retries: 0
     retry_on_http_error: false
@@ -82,7 +82,7 @@ engines:
     engine: githubhtml
     shortcut: "!ghp"
     disabled: false
-    timeout: 15.0
+    timeout: 6.0
     max_connections: 2
     retries: 0
     retry_on_http_error: false
@@ -127,7 +127,11 @@ engines:
     engine: npmsearch
     shortcut: "!npm"
     disabled: false
-    timeout: 10.0
+    timeout: 6.0
     max_connections: 1
     retries: 0
     retry_on_http_error: false
+    network:
+      impersonate: safari
+      enable_http2: true
+      verify: /etc/ssl/cert.pem

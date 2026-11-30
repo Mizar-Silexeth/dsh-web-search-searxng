@@ -37,6 +37,8 @@ export const DEFAULT_ENRICH: EnrichOptions = { top: 2, timeoutMs: 4_000, maxChar
 
 const MAX_REDIRECTS = 5
 const MAX_RESPONSE_BYTES = 2_000_000
+const PAGE_CACHE_TTL_MS = 5 * 60_000
+const PAGE_CACHE_MAX_ENTRIES = 200
 
 export interface EnrichDiagnostics {
   attempted: number
@@ -46,6 +48,9 @@ export interface EnrichDiagnostics {
   blocked: number
   oversized: number
   redirects: number
+  cacheHits: number
+  cacheWrites: number
+  singleflightHits: number
 }
 
 const diagnostics: EnrichDiagnostics = {
@@ -56,6 +61,16 @@ const diagnostics: EnrichDiagnostics = {
   blocked: 0,
   oversized: 0,
   redirects: 0,
+  cacheHits: 0,
+  cacheWrites: 0,
+  singleflightHits: 0,
+}
+
+const pageCache = new Map<string, { expiresAt: number; summary: string }>()
+const pageInflight = new Map<string, Promise<string | undefined>>()
+
+export function clearEnrichCache(): void {
+  pageCache.clear()
 }
 
 export function getEnrichDiagnostics(): EnrichDiagnostics {
@@ -70,6 +85,9 @@ export function resetEnrichDiagnostics(): void {
   diagnostics.blocked = 0
   diagnostics.oversized = 0
   diagnostics.redirects = 0
+  diagnostics.cacheHits = 0
+  diagnostics.cacheWrites = 0
+  diagnostics.singleflightHits = 0
 }
 
 class EnrichBlockedError extends Error {}
@@ -193,9 +211,21 @@ function mainRegion(html: string): string {
   return bodyMatch?.[1] ?? html
 }
 
+/** 保留常见的 Markdown 结构，避免技术正文里的标题、列表和代码块被抹平。 */
+function preserveMarkdownStructure(html: string): string {
+  return html
+    .replace(/<pre\b[^>]*>\s*<code\b[^>]*>([\s\S]*?)<\/code>\s*<\/pre>/gi, (_match, code: string) => `\n\n\`\`\`\n${code}\n\`\`\`\n\n`)
+    .replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (_match, level: string, text: string) => `\n\n${'#'.repeat(Number(level))} ${text}\n\n`)
+    .replace(/<li\b[^>]*>/gi, '\n- ')
+    .replace(/<\/li>/gi, '\n')
+    .replace(/<p\b[^>]*>/gi, '\n\n')
+    .replace(/<\/p>/gi, '\n\n')
+    .replace(/<br\s*\/?\s*>/gi, '\n')
+}
+
 /** HTML → 可读纯文本（无依赖的轻量实现）。 */
 export function extractReadableText(html: string, maxChars: number): string {
-  let head = html
+  let head = preserveMarkdownStructure(html)
   for (const tag of ['script', 'style', 'noscript', 'svg', 'iframe', 'nav', 'header', 'footer', 'aside', 'form']) {
     head = dropBlocks(head, tag)
   }
@@ -279,7 +309,7 @@ export function looksLikeNavigation(text: string): boolean {
 }
 
 /** 抓一个页面并抽正文；失败返回 undefined（调用方保留原 snippet）。 */
-export async function fetchPageSummary(
+async function fetchPageSummaryUncached(
   url: string,
   options: EnrichOptions,
   signal?: AbortSignal,
@@ -377,6 +407,44 @@ export async function fetchPageSummary(
     else if (error instanceof EnrichSizeError) diagnostics.oversized += 1
     else diagnostics.failed += 1
     return undefined
+  }
+}
+
+/** 带 TTL 缓存与 singleflight 的页面富化入口。 */
+export async function fetchPageSummary(
+  url: string,
+  options: EnrichOptions,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  const key = `${url}\u0000${options.maxChars}`
+  const cached = pageCache.get(key)
+  if (cached !== undefined) {
+    if (cached.expiresAt > Date.now()) {
+      diagnostics.cacheHits += 1
+      return cached.summary
+    }
+    pageCache.delete(key)
+  }
+  const pending = pageInflight.get(key)
+  if (pending !== undefined) {
+    diagnostics.singleflightHits += 1
+    return pending
+  }
+  const task = fetchPageSummaryUncached(url, options, signal)
+  pageInflight.set(key, task)
+  try {
+    const summary = await task
+    if (summary !== undefined) {
+      if (pageCache.size >= PAGE_CACHE_MAX_ENTRIES) {
+        const oldest = pageCache.keys().next().value
+        if (oldest !== undefined) pageCache.delete(oldest)
+      }
+      pageCache.set(key, { expiresAt: Date.now() + PAGE_CACHE_TTL_MS, summary })
+      diagnostics.cacheWrites += 1
+    }
+    return summary
+  } finally {
+    pageInflight.delete(key)
   }
 }
 

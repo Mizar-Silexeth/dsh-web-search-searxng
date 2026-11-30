@@ -11,6 +11,13 @@
  * 查询覆盖率分母吹大；拉丁词保留版本号、错误码和技术标识。
  */
 export declare function semanticTerms(query: string): string[];
+/**
+ * 保留原始大小写的实体/标识词。用于避免 MemBench 命中 Arm-membench、
+ * RULER 命中普通 ruler 词典页等子串误判。
+ */
+export declare function entityTerms(query: string): string[];
+/** 首个 capitalized bigram 作为实体短语；排除月份、疑问词和通用技术词。 */
+export declare function entityPhrases(query: string): string[];
 /** 生成紧凑查询变体：优先保留版本号/标识符，再取前 3–4 个语义项。 */
 export declare function compactQueryVariants(query: string, order?: 'default' | 'paper'): string[];
 /** 必须命中的词：首个语义项、字母数字混合标识，以及 27.2.1 这类点分版本号。 */
