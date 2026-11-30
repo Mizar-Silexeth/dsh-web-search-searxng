@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="360" viewBox="0 0 1180 360" role="img" aria-labelledby="title desc">
+  <title id="title">dsh-web-search-searxng architecture</title>
+  <desc id="desc">DSH web_search calls the local provider, which rewrites and routes queries to SearXNG engines, then fuses and filters results before optional safe enrichment.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L0,6 L9,3 z" fill="#64748b"/>
+    </marker>
+    <style>
+      .box { fill: #ffffff; stroke: #cbd5e1; stroke-width: 2; rx: 14; }
+      .title { font: 700 20px system-ui, -apple-system, sans-serif; fill: #0f172a; }
+      .text { font: 15px system-ui, -apple-system, sans-serif; fill: #334155; }
+      .small { font: 13px system-ui, -apple-system, sans-serif; fill: #64748b; }
+      .arrow { stroke: #64748b; stroke-width: 2; fill: none; marker-end: url(#arrow); }
+      .accent { fill: #0f766e; }
+    </style>
+  </defs>
+  <rect width="1180" height="360" fill="#f8fafc"/>
+
+  <rect class="box" x="40" y="120" width="180" height="100"/>
+  <text class="title" x="130" y="158" text-anchor="middle">DSH</text>
+  <text class="text" x="130" y="186" text-anchor="middle">web_search</text>
+
+  <rect class="box" x="280" y="90" width="230" height="160"/>
+  <text class="title" x="395" y="128" text-anchor="middle">Local provider</text>
+  <text class="text" x="395" y="158" text-anchor="middle">rewrite + route</text>
+  <text class="text" x="395" y="184" text-anchor="middle">relevance + RRF</text>
+  <text class="text" x="395" y="210" text-anchor="middle">cache + rate limit</text>
+
+  <rect class="box" x="570" y="90" width="200" height="160"/>
+  <text class="title" x="670" y="128" text-anchor="middle">SearXNG</text>
+  <text class="text" x="670" y="158" text-anchor="middle">127.0.0.1:8888</text>
+  <text class="small" x="670" y="188" text-anchor="middle">local meta-search</text>
+  <text class="small" x="670" y="212" text-anchor="middle">JSON API</text>
+
+  <rect class="box" x="830" y="35" width="300" height="230"/>
+  <text class="title" x="980" y="70" text-anchor="middle">Source engines</text>
+  <text class="text" x="855" y="104">Brave / Brave proxy</text>
+  <text class="text" x="855" y="132">GitHub / GitHub proxy</text>
+  <text class="text" x="855" y="160">Google News</text>
+  <text class="text" x="855" y="188">Arxiv / Crossref</text>
+  <text class="text" x="855" y="216">npm Registry</text>
+  <text class="text" x="855" y="244">Bing RSS</text>
+
+  <path class="arrow" d="M220 170 L280 170"/>
+  <path class="arrow" d="M510 170 L570 170"/>
+  <path class="arrow" d="M770 170 L830 170"/>
+
+  <rect class="box" x="280" y="285" width="490" height="50"/>
+  <text class="text" x="525" y="316" text-anchor="middle">Optional SSRF-safe enrichment · DNS checks · redirect validation · 2 MiB cap</text>
+  <path class="arrow" d="M395 250 L395 285"/>
+</svg>
