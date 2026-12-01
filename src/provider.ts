@@ -133,6 +133,7 @@ const DEFAULT_ENGINES = ['bingrss', 'brave', 'braveproxy', 'googlenews', 'github
 const NEWS_QUERY = /(?:新闻|快讯|报道|发布|上线|攻击|事件|公告|最新|今日|今天|开源模型|正式版|news|latest|today|breaking|announce|release|attack|incident|blog|what happened|rollback|FLASH(?:-\d{4}-\d+)?)/i
 const PAPER_QUERY = /\b(?:arxiv|paper|papers|preprint|doi)\b|论文/i
 const PAPER_CODE_QUERY = /\b(?:binary|code|program|diffing|representation|firmware)\b/i
+const DOCUMENTATION_QUERY = /\b(?:api|sdk)\b.*\b(?:documentation|docs|reference|official)\b|\b(?:documentation|docs|reference)\b/i
 const PACKAGE_QUERY = /\b(?:npm|package)\b|包/i
 const TECH_GITHUB_QUERY = /(?:prompt\s+cache|prefix\s+cache|cache\s+invalidation|DNS|node\s+fetch|fetch\s+DNS)/i
 const PAPER_EXCLUDE = /\b(?:blog|what happened|rollback|release notes|docs?|documentation|support|tutorial|how to)\b/i
@@ -146,6 +147,7 @@ export function isExplicitGitHubQuery(query: string): boolean {
 
 /** 只有显式 GitHub 或强代码标识才允许 githubhtml 优先；paper/论文/arxiv 本身不算。 */
 export function isGitHubCandidate(query: string): boolean {
+  if (DOCUMENTATION_QUERY.test(query) && !/\bsite:/i.test(query)) return false
   if (/\b(?:github|repo|repository)\b|仓库|源码|source code|源代码/i.test(query)) return true
   if (/\bCVE-\d{4}-\d{4,}\b/i.test(query)) return true
   if (/\b[a-z0-9]+_[a-z0-9_]+\b/i.test(query)) return true
@@ -177,6 +179,7 @@ export function isStrongCodePaperQuery(query: string): boolean {
 
 /** 论文查询：显式 arxiv/paper/论文，或没有疑问词的长英文标题式查询。 */
 export function isPaperQuery(query: string): boolean {
+  if (DOCUMENTATION_QUERY.test(query)) return false
   if (PAPER_QUERY.test(query)) return true
   if (isStrongCodePaperQuery(query)) return true
   if (/\b(?:github|repo|repository)\b|仓库|源码|source code|源代码/i.test(query)) return false
@@ -196,6 +199,55 @@ let braveQueue: Promise<void> = Promise.resolve()
 let lastBraveRequestAt = 0
 let githubQueue: Promise<void> = Promise.resolve()
 let lastGitHubRequestAt = 0
+const MAX_CONCURRENT_SEARCHES = 3
+let activeSearches = 0
+const searchWaiters: Array<() => void> = []
+
+async function acquireSearchSlot(signal?: AbortSignal): Promise<(() => void) | undefined> {
+  if (signal?.aborted === true) return undefined
+  if (activeSearches < MAX_CONCURRENT_SEARCHES) {
+    activeSearches += 1
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      activeSearches -= 1
+      const next = searchWaiters.shift()
+      if (next !== undefined) next()
+    }
+  }
+  return await new Promise<(() => void) | undefined>(resolve => {
+    let settled = false
+    const cleanup = (): void => {
+      if (signal === undefined) return
+      signal.removeEventListener('abort', onAbort)
+    }
+    const onAbort = (): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      const index = searchWaiters.indexOf(waiter)
+      if (index >= 0) searchWaiters.splice(index, 1)
+      resolve(undefined)
+    }
+    const waiter = (): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      activeSearches += 1
+      let released = false
+      resolve(() => {
+        if (released) return
+        released = true
+        activeSearches -= 1
+        const next = searchWaiters.shift()
+        if (next !== undefined) next()
+      })
+    }
+    searchWaiters.push(waiter)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
 
 function delay(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms))
@@ -473,6 +525,25 @@ export function siteFilters(query: string): string[] {
   for (const match of query.matchAll(/\bsite:([a-z0-9.-]+)/gi)) {
     const host = (match[1] ?? '').toLowerCase().replace(/^\.+|\.+$/g, '')
     if (host !== '' && !out.includes(host)) out.push(host)
+  }
+  return out
+}
+
+/** 提取 site:host/path 中的路径词，避免 `site:github.com/owner/repo` 被误判为空查询。 */
+export function sitePathTerms(query: string): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  const generic = new Set(['issues', 'pull', 'blob', 'tree', 'raw', 'releases', 'topics', 'search', 'wiki', 'commit', 'commits'])
+  for (const match of query.matchAll(/\bsite:[a-z0-9.-]+(\/[^\s]*)?/gi)) {
+    const path = match[1] ?? ''
+    for (const raw of path.split('/')) {
+      let term = raw
+      try { term = decodeURIComponent(raw) } catch { /* keep raw */ }
+      term = term.replace(/[?#].*$/, '').trim()
+      if (term.length < 2 || /^\d+$/.test(term) || generic.has(term.toLowerCase()) || seen.has(term.toLowerCase())) continue
+      seen.add(term.toLowerCase())
+      out.push(term)
+    }
   }
   return out
 }
@@ -1121,10 +1192,63 @@ export class SearxngSearchProvider implements SearchProvider {
     }
   }
 
+  /** 精确 GitHub 仓库查询直接返回仓库页；API 不可用时保留诚实的最小结果。 */
+  private async directGitHubRepo(owner: string, repo: string, signal?: AbortSignal): Promise<SearchResult> {
+    const url = `https://github.com/${owner}/${repo}`
+    let source: SearchSource = { url, title: `${owner}/${repo}`, snippet: `GitHub repository: ${owner}/${repo}` }
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(new Error('github repo timeout')), 3_500)
+    const onAbort = (): void => controller.abort(signal?.reason)
+    if (signal !== undefined) {
+      if (signal.aborted) controller.abort(signal.reason)
+      else signal.addEventListener('abort', onAbort, { once: true })
+    }
+    try {
+      const headers: Record<string, string> = { accept: 'application/vnd.github+json', 'user-agent': 'dsh-web-search-searxng/0.2 (+local)' }
+      if (process.env.GITHUB_TOKEN !== undefined && process.env.GITHUB_TOKEN !== '') headers.authorization = `Bearer ${process.env.GITHUB_TOKEN}`
+      const response = await fetch(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, { headers, signal: controller.signal })
+      if (response.ok) {
+        const data = await response.json() as { full_name?: unknown; description?: unknown; html_url?: unknown; updated_at?: unknown }
+        source = {
+          url: typeof data.html_url === 'string' ? data.html_url : url,
+          title: typeof data.full_name === 'string' ? data.full_name : `${owner}/${repo}`,
+          snippet: typeof data.description === 'string' && data.description !== '' ? data.description : `GitHub repository: ${owner}/${repo}`,
+          ...(typeof data.updated_at === 'string' ? { publishedAt: data.updated_at } : {}),
+        }
+      }
+    } catch {
+      // 保留最小仓库结果；搜索可用性优先于元数据完整度。
+    } finally {
+      clearTimeout(timeout)
+      if (signal !== undefined) signal.removeEventListener('abort', onAbort)
+    }
+    return { sources: [source], truncated: false }
+  }
+
   /** 执行一次搜索：确定性/模型改写 → 多路检索（带总 deadline）→ RRF 重排 → 正文富化。 */
   async search(request: SearchRequest, signal?: AbortSignal): Promise<SearchResult> {
-    const query = request.query.trim()
-    if (query === '') throw new Error('web-search-searxng: empty query')
+    const release = await acquireSearchSlot(signal)
+    if (release === undefined) {
+      return { content: 'Search capacity is busy; retry shortly.', sources: [], truncated: false }
+    }
+    try {
+      return await this.searchInner(request, signal, activeSearches >= 2)
+    } finally {
+      release()
+    }
+  }
+
+  private async searchInner(request: SearchRequest, signal: AbortSignal | undefined, congested: boolean): Promise<SearchResult> {
+    const rawQuery = request.query.trim()
+    if (rawQuery === '') throw new Error('web-search-searxng: empty query')
+    const exactRepo = rawQuery.match(/^\s*site:github\.com\/([^/\s]+)\/([^/\s?#]+)\/?\s*$/i)
+    if (exactRepo !== null) {
+      return await this.directGitHubRepo(exactRepo[1] ?? '', exactRepo[2] ?? '', signal)
+    }
+    const pathTerms = sitePathTerms(rawQuery)
+    const query = semanticTerms(rawQuery).length === 0 && pathTerms.length > 0
+      ? `${rawQuery} ${pathTerms.join(' ')}`
+      : rawQuery
     const sites = siteFilters(query)
     if (sites.length > 0 && semanticTerms(query).length === 0) {
       throw new Error(
@@ -1137,10 +1261,10 @@ export class SearxngSearchProvider implements SearchProvider {
 
     // 确定性改写不依赖本地模型；原查询始终保留，改写只作为额外查询。
     const deterministic = rewriteQuery(query)
-    const distilled = this.distillOptions
+    const distilled = !congested && this.distillOptions
       ? await distillQueries(query, this.distillOptions, searchSignal).catch(() => [])
       : []
-    const maxQueries = Math.max(2, this.distillOptions?.maxQueries ?? 1)
+    const maxQueries = congested ? 1 : Math.max(2, this.distillOptions?.maxQueries ?? 1)
     const queries: string[] = []
     const seen = new Set<string>()
     for (const candidate of [query, deterministic, ...distilled]) {
@@ -1152,7 +1276,8 @@ export class SearxngSearchProvider implements SearchProvider {
       if (queries.length >= maxQueries) break
     }
 
-    const maxResults = request.maxResults ?? this.options.maxResults
+    const requestedMaxResults = request.maxResults ?? this.options.maxResults
+    const maxResults = congested ? Math.min(requestedMaxResults, 5) : requestedMaxResults
     const available = this.options.engines === undefined || this.options.engines.length === 0
       ? DEFAULT_ENGINES
       : this.options.engines
@@ -1227,7 +1352,7 @@ export class SearxngSearchProvider implements SearchProvider {
         }
         throw error
       }
-      const enriched = await this.enrich(result, query, searchSignal)
+      const enriched = congested ? result : await this.enrich(result, query, searchSignal)
       if (enriched.sources.length === 0) {
         return { content: `No relevant results found for "${query}".`, sources: [], truncated: false }
       }
@@ -1243,7 +1368,7 @@ export class SearxngSearchProvider implements SearchProvider {
           out.push(variant)
         }
       }
-      return out
+      return congested ? out.slice(0, 1) : out
     }
 
     const runGitHubPrimary = async (threshold = 2, maxVariants = Number.POSITIVE_INFINITY): Promise<{ bodies: RawResponse[]; errors: unknown[] }> => {

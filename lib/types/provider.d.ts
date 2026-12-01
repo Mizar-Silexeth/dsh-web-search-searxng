@@ -103,6 +103,8 @@ export declare function tokenize(query: string): string[];
 export declare function relevanceScore(tokens: readonly string[], title: string, text: string): number;
 /** 从查询里抽出 `site:host` 限定；没有则返回空数组。 */
 export declare function siteFilters(query: string): string[];
+/** 提取 site:host/path 中的路径词，避免 `site:github.com/owner/repo` 被误判为空查询。 */
+export declare function sitePathTerms(query: string): string[];
 /**
  * 域名可信度分。三道判据：
  * 1. 属于品牌官方域（且查询提到该品牌）→ 最高；
@@ -151,7 +153,10 @@ export declare class SearxngSearchProvider implements SearchProvider {
     private fetchRaw;
     /** 发一次请求（不做重试）。空结果抛可重试错误，交给 fetchRaw 的循环。 */
     private fetchOnce;
+    /** 精确 GitHub 仓库查询直接返回仓库页；API 不可用时保留诚实的最小结果。 */
+    private directGitHubRepo;
     /** 执行一次搜索：确定性/模型改写 → 多路检索（带总 deadline）→ RRF 重排 → 正文富化。 */
     search(request: SearchRequest, signal?: AbortSignal): Promise<SearchResult>;
+    private searchInner;
 }
 export {};

@@ -15,6 +15,7 @@ import {
   isRelevantResult,
   normalize,
   resetEngineHealth,
+  sitePathTerms,
 } from '../lib/provider.js'
 import {
   DEFAULT_ENRICH,
@@ -211,6 +212,12 @@ test('compact query variants keep identifiers and drop generic benchmark words',
   )
 })
 
+test('API documentation queries use general web instead of paper or repo search', () => {
+  assert.equal(isPaperQuery('arXiv API official documentation export.arxiv.org api query Atom'), false)
+  assert.equal(isGitHubCandidate('GitHub REST API search repositories official documentation'), false)
+  assert.equal(isPaperQuery('Beyond Goldfish Memory Long-Term Memory in LLM Agents arxiv'), true)
+})
+
 test('GitHub and paper routing respect code-vs-paper boundaries', () => {
   assert.equal(isGitHubCandidate('site:github.com sqlite-vec'), true)
   assert.equal(isGitHubCandidate('RULER benchmark github NVIDIA'), true)
@@ -375,6 +382,29 @@ test('normalize never falls back to an all-irrelevant pool', () => {
     })],
   }
   assert.throws(() => normalize(body, 8, '腾讯混元 Hy4 开源模型'), /no relevant results/)
+})
+
+test('site path terms keep repository URLs searchable', () => {
+  assert.deepEqual(sitePathTerms('site:github.com/mozilla/readability'), ['mozilla', 'readability'])
+  assert.deepEqual(sitePathTerms('site:github.com/owner/repo/issues/123'), ['owner', 'repo'])
+})
+
+test('exact GitHub repository queries return the repository directly', async () => {
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    full_name: 'mozilla/readability',
+    description: 'A readable parser',
+    html_url: 'https://github.com/mozilla/readability',
+    updated_at: '2026-11-01T00:00:00Z',
+  }), { status: 200, headers: { 'content-type': 'application/json' } })
+  try {
+    const result = await providerFor('http://127.0.0.1:1').search({ query: 'site:github.com/mozilla/readability', maxResults: 8 })
+    assert.equal(result.sources.length, 1)
+    assert.equal(result.sources[0].url, 'https://github.com/mozilla/readability')
+    assert.equal(result.sources[0].snippet, 'A readable parser')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
 })
 
 test('site queries are strict and never return off-site fallback results', () => {
@@ -1314,6 +1344,35 @@ test('Brave and braveproxy fetchRaw calls share one serialized queue', async () 
     ])
     assert.equal(starts.length, 2)
     assert.ok(starts[1] - starts[0] >= 1_200, `Brave starts were ${starts[1] - starts[0]}ms apart`)
+  })
+})
+
+test('concurrent searches are admitted through a bounded semaphore', async () => {
+  resetEngineHealth()
+  let active = 0
+  let maxActive = 0
+  await withServer((_request, response) => {
+    active += 1
+    maxActive = Math.max(maxActive, active)
+    setTimeout(() => {
+      active -= 1
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({
+        results: [rawResult({
+          url: 'https://example.com/concurrency-probe',
+          title: 'concurrency probe',
+          content: 'concurrency probe result',
+          engine: 'brave',
+          engines: ['brave'],
+        })],
+        unresponsive_engines: [],
+      }))
+    }, 50)
+  }, async baseURL => {
+    const provider = providerFor(baseURL, { engines: ['brave'], timeoutMs: 2_000, retryBudgetMs: 5_000 })
+    const results = await Promise.all(Array.from({ length: 6 }, () => provider.search({ query: 'concurrency probe', maxResults: 8 })))
+    assert.ok(results.every(result => result.sources.length === 1))
+    assert.ok(maxActive <= 3, `max active ${maxActive}`)
   })
 })
 

@@ -1,6 +1,6 @@
 {
   "name": "@dsh-external/dsh-web-search-searxng",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Local-first SearXNG search provider for DeepSeek Harness with query rewriting, reranking, and safe enrichment",
   "type": "module",
   "main": "./lib/index.cjs",
@@ -20,7 +20,13 @@
     "url": "https://github.com/Mizar-Silexeth/dsh-web-search-searxng/issues"
   },
   "homepage": "https://github.com/Mizar-Silexeth/dsh-web-search-searxng#readme",
-  "keywords": ["deepseek-harness", "dsh", "searxng", "search", "local-first"],
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "searxng",
+    "search",
+    "local-first"
+  ],
   "peerDependencies": {
     "cordis": ">=4.0.0-rc <5",
     "schemastery": "^3.18.0"

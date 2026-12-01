@@ -85,3 +85,15 @@ Latest local evidence:
 | `/healthz` keepalive probe | 200, ~3 ms |
 
 The historical failures are kept in the record rather than hidden. They were caused by npm TLS/timeouts and slow upstream routes; npm TLS was fixed and the affected package/paper queries were re-tested successfully through `web_search`.
+
+## 0.2.1 concurrency and routing fix
+
+A second incident showed that the main session could search while eight subagents all timed out. The provider now has:
+
+- a three-search semaphore;
+- a congestion fast path with one query, one variant, at most five results, and no enrichment;
+- documentation-aware routing for API/docs/reference queries;
+- path-term extraction for `site:host/path` queries;
+- direct GitHub repository results for exact `site:github.com/owner/repo` queries.
+
+Verification: 62/62 unit tests, build/typecheck pass, subagent retries no longer hit the 60-second tool timeout.
