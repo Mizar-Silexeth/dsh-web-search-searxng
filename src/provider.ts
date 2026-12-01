@@ -157,13 +157,13 @@ export function isGitHubCandidate(query: string): boolean {
   if (/\b[\w-]+\.(?:py|js|ts|tsx|jsx|go|rs|c|h|cpp|hpp|java|rb|php|cs|swift|kt|scala|sh|bash|zsh|sql|json|ya?ml|toml|xml|html|css|md|txt|bin|exe|dll|so|dylib|o|a|gz|zip|tar|pdf|docx?|xlsx?|pptx?)\b/i.test(query)) return true
   if (CODE_FORMAT_QUERY.test(query)) return true
   // camelCase 单独不足以证明是代码：MacBook/YouTube/LinkedIn 等品牌名常被误路由到 GitHub。
-  // 只有 3 个以上大写字母的强标识（SQLiteVec/TocCompressedBlockEntryCount）或带明确代码语境才放行。
+  // 只有 4 个以上大写字母的强标识（SQLiteVec/TocCompressedBlockEntryCount）或带明确代码语境才放行。
   if (!PAPER_QUERY.test(query) && !CODE_BRAND_EXCLUDE.test(query)) {
     const camel = query.match(/\b[A-Z]?[a-z]+(?:[A-Z][a-z0-9]*)+\b/g) ?? []
     const codeContext = /\b(?:repo|repository|source|code|library|lib|sdk|api|plugin|package|framework|programming|implementation)\b/i.test(query)
     if (camel.some(word => {
       const uppercase = word.match(/[A-Z]/g)?.length ?? 0
-      return word.length >= 6 && uppercase >= 3 && !/(?:Bench|Benchmark|Eval|Dataset|Net|Former|LM|GPT)$/.test(word)
+      return word.length >= 6 && uppercase >= 4 && !/(?:Bench|Benchmark|Eval|Dataset|Net|Former|LM|GPT)$/.test(word)
     })) return true
     if (codeContext && camel.some(word => word.length >= 6)) return true
   }
@@ -554,6 +554,16 @@ export function sitePathTerms(query: string): string[] {
   return out
 }
 
+/** 为 site: 查询生成保留站点的短变体，提升长查询召回。 */
+export function siteQueryVariants(query: string): string[] {
+  const site = query.match(/\bsite:[a-z0-9.-]+(?:\/[^\s]*)?/i)?.[0]
+  if (site === undefined) return [query]
+  const rest = query.replace(/\bsite:[a-z0-9.-]+(?:\/[^\s]*)?/i, ' ').replace(/\s+/g, ' ').trim()
+  if (rest === '') return [query]
+  const variants = compactQueryVariants(rest, 'default').slice(0, 2)
+  return variants.length > 0 ? variants.map(variant => `${site} ${variant}`) : [query]
+}
+
 function matchesSite(url: string, sites: readonly string[]): boolean {
   if (sites.length === 0) return true
   try {
@@ -911,7 +921,7 @@ function finish(ranked: Candidate[], maxResults: number, body: RawResponse): Sea
 }
 
 /** 把 SearXNG 的 JSON 响应折成 DSH 的搜索结果。纯函数，便于单测。 */
-export function normalize(body: RawResponse, maxResults: number, query = '', relaxed = false): SearchResult {
+export function normalize(body: RawResponse, maxResults: number, query = '', relaxed: boolean | 'loose' = false): SearchResult {
   const raw = Array.isArray(body.results) ? (body.results as RawResult[]) : []
   const map = new Map<string, Candidate>()
   for (const [index, item] of raw.entries()) mergeCandidate(map, item, index + 1)
@@ -936,8 +946,12 @@ export function normalize(body: RawResponse, maxResults: number, query = '', rel
         `${candidate.title ?? ''} ${candidate.snippet ?? ''} ${candidate.summary ?? ''}`,
       )
     }
-    // 宽松回退只用于非 site 查询：至少标题或路径命中一个语义项，避免纯摘要沾边。
+    // 宽松回退只用于严格模式为零时：relaxed 要求标题/路径命中，loose 允许摘录命中。
     const titlePath = `${candidate.title ?? ''} ${urlPathForRelevance(candidate.url)}`.toLowerCase()
+    if (relaxed === 'loose') {
+      const searchable = `${titlePath} ${candidate.snippet ?? ''} ${candidate.summary ?? ''}`.toLowerCase()
+      return candidate.relevance > 0 && tokens.some(term => hasToken(searchable, term))
+    }
     return candidate.relevance > 0 && tokens.some(term => hasToken(titlePath, term))
   })
 
@@ -950,9 +964,11 @@ export function normalize(body: RawResponse, maxResults: number, query = '', rel
         `web-search-searxng: no content on ${sites.join(', ')} — add a keyword (e.g. "${sites[0]} <your topic>")`,
       )
     }
-    const onSite = relevant.filter(candidate =>
-      candidate.engines.has('brave') || candidate.engines.has('braveproxy') || matchesSite(candidate.url, sites),
-    )
+    const onSite = relevant.filter(candidate => {
+      const trustedBraveRedirect = candidate.url.startsWith(BRAVE_REDIRECT_BASE)
+        && (candidate.engines.has('brave') || candidate.engines.has('braveproxy'))
+      return trustedBraveRedirect || matchesSite(candidate.url, sites)
+    })
     if (onSite.length === 0) {
       throw new NoRelevantResultsError(`web-search-searxng: no relevant results on ${sites.join(', ')} for "${query}"`)
     }
@@ -1362,8 +1378,10 @@ export class SearxngSearchProvider implements SearchProvider {
         result = normalize(mergeBodies(bodies), maxResults, normalizeQuery)
       } catch (error) {
         if (error instanceof NoRelevantResultsError) {
-          if (siteFilters(normalizeQuery).length === 0) {
-            try { result = normalize(mergeBodies(bodies), maxResults, normalizeQuery, true) } catch { /* keep empty */ }
+          // site: 仍是硬过滤；宽松模式只放行同站点内命中，不会把站外结果混进来。
+          try { result = normalize(mergeBodies(bodies), maxResults, normalizeQuery, true) } catch { /* keep empty */ }
+          if (result === undefined) {
+            try { result = normalize(mergeBodies(bodies), maxResults, normalizeQuery, 'loose') } catch { /* keep empty */ }
           }
           if (result === undefined) {
             return { content: `No relevant results found for "${query}".`, sources: [], truncated: false }
@@ -1502,7 +1520,8 @@ export class SearxngSearchProvider implements SearchProvider {
       }
       return finalize(combined.bodies, combined.errors)
     }
-    const fallback = await runLayeredFallback(packagePrimary?.bodies ?? [], packagePrimary?.errors ?? [], 2)
+    const fallbackQueries = siteFilters(query).length > 0 ? siteQueryVariants(query) : queries
+    const fallback = await runLayeredFallback(packagePrimary?.bodies ?? [], packagePrimary?.errors ?? [], 2, fallbackQueries)
     return finalize(fallback.bodies, fallback.errors)
   }
 }

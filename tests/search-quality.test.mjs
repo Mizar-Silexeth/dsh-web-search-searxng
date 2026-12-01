@@ -16,6 +16,7 @@ import {
   normalize,
   resetEngineHealth,
   sitePathTerms,
+  siteQueryVariants,
 } from '../lib/provider.js'
 import {
   DEFAULT_ENRICH,
@@ -163,7 +164,7 @@ test('identifier-aware relevance rejects substring and generic-entity false posi
   ), true)
 })
 
-test('relaxed normalization is a non-site fallback for one-term title matches', () => {
+test('relaxed normalization is a fallback for one-term title matches', () => {
   const body = { results: [rawResult({
     url: 'https://example.com/apple-charging',
     title: 'Apple charging basics',
@@ -172,6 +173,28 @@ test('relaxed normalization is a non-site fallback for one-term title matches', 
   const query = 'Apple USB-C MagSafe 3 Cable 240W'
   assert.throws(() => normalize(body, 8, query), /no relevant results/)
   assert.equal(normalize(body, 8, query, true).sources.length, 1)
+})
+
+test('loose normalization allows snippet matches only as the last fallback', () => {
+  const body = { results: [rawResult({
+    url: 'https://example.com/guide',
+    title: 'Browser configuration guide',
+    content: 'ChromeForTesting configuration notes.',
+  })] }
+  const query = 'ChromeForTesting NativeMessagingHosts user path'
+  assert.throws(() => normalize(body, 8, query), /no relevant results/)
+  assert.throws(() => normalize(body, 8, query, true), /no relevant results/)
+  assert.equal(normalize(body, 8, query, 'loose').sources.length, 1)
+})
+
+test('relaxed normalization still enforces site filters', () => {
+  const body = { results: [
+    rawResult({ url: 'https://example.com/apple-charging', title: 'Apple charging basics', content: 'charging' }),
+    rawResult({ url: 'https://apple.com/support/charging', title: 'Apple charging basics', content: 'charging' }),
+  ] }
+  const result = normalize(body, 8, 'site:apple.com Apple charging', true)
+  assert.equal(result.sources.length, 1)
+  assert.equal(result.sources[0].url, 'https://apple.com/support/charging')
 })
 
 test('normalize avoids duplicate snippet and summary text', () => {
@@ -239,6 +262,7 @@ test('GitHub and paper routing respect code-vs-paper boundaries', () => {
   assert.equal(isGitHubCandidate('MacBook Pro power bank review'), false)
   assert.equal(isGitHubCandidate('YouTube transcript downloader'), false)
   assert.equal(isGitHubCandidate('LinkedIn job scraper'), false)
+  assert.equal(isGitHubCandidate('ChromeForTesting NativeMessagingHosts user path'), false)
   assert.equal(isGitHubCandidate('rbx-dom'), true)
   assert.equal(isGitHubCandidate('linxin666 dsh-client-ui-task-board'), true)
   assert.equal(isGitHubCandidate('long-term memory paper'), false)
@@ -403,6 +427,13 @@ test('normalize never falls back to an all-irrelevant pool', () => {
 test('site path terms keep repository URLs searchable', () => {
   assert.deepEqual(sitePathTerms('site:github.com/mozilla/readability'), ['mozilla', 'readability'])
   assert.deepEqual(sitePathTerms('site:github.com/owner/repo/issues/123'), ['owner', 'repo'])
+})
+
+test('site query variants preserve the site and shorten long queries', () => {
+  const variants = siteQueryVariants('site:support.apple.com Time Machine local snapshots disk space APFS')
+  assert.ok(variants.length >= 1 && variants.length <= 2)
+  assert.ok(variants.every(query => query.startsWith('site:support.apple.com ')))
+  assert.ok(variants.some(query => query.toLowerCase().includes('time machine')))
 })
 
 test('exact GitHub repository queries return the repository directly', async () => {

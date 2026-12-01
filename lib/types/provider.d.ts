@@ -105,6 +105,8 @@ export declare function relevanceScore(tokens: readonly string[], title: string,
 export declare function siteFilters(query: string): string[];
 /** 提取 site:host/path 中的路径词，避免 `site:github.com/owner/repo` 被误判为空查询。 */
 export declare function sitePathTerms(query: string): string[];
+/** 为 site: 查询生成保留站点的短变体，提升长查询召回。 */
+export declare function siteQueryVariants(query: string): string[];
 /**
  * 域名可信度分。三道判据：
  * 1. 属于品牌官方域（且查询提到该品牌）→ 最高；
@@ -130,7 +132,7 @@ export declare function titleSignature(title: string): Set<string>;
 /** Jaccard 相似度：>= 0.72 视为同一篇内容的不同转载。 */
 export declare function isNearDuplicate(a: Set<string>, b: Set<string>): boolean;
 /** 把 SearXNG 的 JSON 响应折成 DSH 的搜索结果。纯函数，便于单测。 */
-export declare function normalize(body: RawResponse, maxResults: number, query?: string, relaxed?: boolean): SearchResult;
+export declare function normalize(body: RawResponse, maxResults: number, query?: string, relaxed?: boolean | 'loose'): SearchResult;
 /** 调本机 SearXNG 的搜索 provider。 */
 export declare class SearxngSearchProvider implements SearchProvider {
     readonly id = "searxng";
