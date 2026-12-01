@@ -163,6 +163,17 @@ test('identifier-aware relevance rejects substring and generic-entity false posi
   ), true)
 })
 
+test('relaxed normalization is a non-site fallback for one-term title matches', () => {
+  const body = { results: [rawResult({
+    url: 'https://example.com/apple-charging',
+    title: 'Apple charging basics',
+    content: 'A practical guide to charging cables and power adapters.',
+  })] }
+  const query = 'Apple USB-C MagSafe 3 Cable 240W'
+  assert.throws(() => normalize(body, 8, query), /no relevant results/)
+  assert.equal(normalize(body, 8, query, true).sources.length, 1)
+})
+
 test('normalize avoids duplicate snippet and summary text', () => {
   const result = normalize({ results: [rawResult({
     url: 'https://example.com/long',
@@ -215,6 +226,8 @@ test('compact query variants keep identifiers and drop generic benchmark words',
 test('API documentation queries use general web instead of paper or repo search', () => {
   assert.equal(isPaperQuery('arXiv API official documentation export.arxiv.org api query Atom'), false)
   assert.equal(isGitHubCandidate('GitHub REST API search repositories official documentation'), false)
+  assert.equal(isPaperQuery('MacBook Pro power bank MagSafe cable vs USB-C charging'), false)
+  assert.equal(isPaperQuery('MacBook Pro 14 2021 review battery life'), false)
   assert.equal(isPaperQuery('Beyond Goldfish Memory Long-Term Memory in LLM Agents arxiv'), true)
 })
 
@@ -223,6 +236,9 @@ test('GitHub and paper routing respect code-vs-paper boundaries', () => {
   assert.equal(isGitHubCandidate('RULER benchmark github NVIDIA'), true)
   assert.equal(isGitHubCandidate('TocCompressedBlockEntryCount'), true)
   assert.equal(isGitHubCandidate('SQLiteVec'), true)
+  assert.equal(isGitHubCandidate('MacBook Pro power bank review'), false)
+  assert.equal(isGitHubCandidate('YouTube transcript downloader'), false)
+  assert.equal(isGitHubCandidate('LinkedIn job scraper'), false)
   assert.equal(isGitHubCandidate('rbx-dom'), true)
   assert.equal(isGitHubCandidate('linxin666 dsh-client-ui-task-board'), true)
   assert.equal(isGitHubCandidate('long-term memory paper'), false)
@@ -458,7 +474,7 @@ test('engine routing avoids sending all engines to every query', () => {
   assert.deepEqual(enginesForQuery('prompt prefix cache invalidation agent', configured), ['githubhtml', 'githubproxy'])
   assert.deepEqual(enginesForQuery('为什么 node fetch 在 macOS 上 DNS 解析慢', configured), ['githubhtml', 'githubproxy'])
   assert.deepEqual(enginesForQuery('site:github.com langchain', configured), ['githubhtml', 'githubproxy', 'brave', 'braveproxy'])
-  assert.deepEqual(enginesForQuery('site:code.claude.com docs', configured), ['brave', 'braveproxy'])
+  assert.deepEqual(enginesForQuery('site:code.claude.com docs', configured), ['bingrss', 'brave', 'braveproxy'])
   assert.deepEqual(enginesForQuery('ARTEX 韩国 金融 攻击', configured), ['googlenews', 'brave', 'braveproxy'])
   assert.deepEqual(enginesForQuery('macOS release notes', configured), ['googlenews', 'brave', 'braveproxy'])
   assert.deepEqual(enginesForQuery('OpenAI sycophancy blog rollback', configured), ['googlenews', 'brave', 'braveproxy'])
@@ -468,17 +484,17 @@ test('engine routing avoids sending all engines to every query', () => {
   assert.deepEqual(enginesForQuery('DeepBinDiff binary diffing paper', configured), ['arxiv'])
   assert.deepEqual(enginesForQuery('腾讯混元模型', configured), ['bingrss'])
   assert.deepEqual(enginesForQuery('腾讯混元 Hy4 正式版', configured), ['googlenews', 'brave', 'braveproxy'])
-  assert.deepEqual(enginesForQuery('deepseek harness plugin', configured), ['brave', 'bingrss'])
+  assert.deepEqual(enginesForQuery('deepseek harness plugin', configured), ['bingrss', 'brave', 'braveproxy'])
   assert.deepEqual(enginesForQuery('site:github.com langchain', undefined), ['githubhtml', 'githubproxy', 'brave', 'braveproxy'])
-  assert.deepEqual(enginesForQuery('site:code.claude.com docs', undefined), ['brave', 'braveproxy'])
+  assert.deepEqual(enginesForQuery('site:code.claude.com docs', undefined), ['bingrss', 'brave', 'braveproxy'])
   assert.deepEqual(enginesForQuery('ARTEX 韩国 金融 攻击', undefined), ['googlenews', 'brave', 'braveproxy'])
   assert.deepEqual(enginesForQuery('DeepBinDiff binary diffing paper', undefined), ['arxiv'])
   assert.deepEqual(enginesForQuery('腾讯混元开源模型', undefined), ['googlenews', 'brave', 'braveproxy'])
   assert.deepEqual(enginesForQuery('腾讯混元模型', undefined), ['bingrss'])
-  assert.deepEqual(enginesForQuery('deepseek harness plugin', undefined), ['brave', 'bingrss'])
+  assert.deepEqual(enginesForQuery('deepseek harness plugin', undefined), ['bingrss', 'brave', 'braveproxy'])
 })
 
-test('normal English queries skip braveproxy when brave plus bingrss is sufficient', async () => {
+test('normal English queries stop after Bing RSS when it is sufficient', async () => {
   const seen = []
   await withServer((request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1')
@@ -487,9 +503,9 @@ test('normal English queries skip braveproxy when brave plus bingrss is sufficie
     response.writeHead(200, { 'content-type': 'application/json' })
     response.end(JSON.stringify({
       results: [
-        rawResult({ url: 'https://example.com/dsh-1', title: 'Repository directory', content: 'DeepSeek Harness plugin', engine: 'brave', engines: ['brave'] }),
+        rawResult({ url: 'https://example.com/dsh-1', title: 'Repository directory', content: 'DeepSeek Harness plugin', engine: 'bingrss', engines: ['bingrss'] }),
         rawResult({ url: 'https://example.com/dsh-2', title: 'Plugin marketplace', content: 'DeepSeek Harness plugin', engine: 'bingrss', engines: ['bingrss'] }),
-        rawResult({ url: 'https://example.com/dsh-3', title: 'Integration guide', content: 'DeepSeek Harness plugin', engine: 'brave', engines: ['brave'] }),
+        rawResult({ url: 'https://example.com/dsh-3', title: 'Integration guide', content: 'DeepSeek Harness plugin', engine: 'bingrss', engines: ['bingrss'] }),
       ],
       unresponsive_engines: [],
     }))
@@ -498,26 +514,27 @@ test('normal English queries skip braveproxy when brave plus bingrss is sufficie
       query: 'deepseek harness plugin',
       maxResults: 8,
     })
-    assert.deepEqual(seen, ['brave,bingrss'])
+    assert.deepEqual(seen, ['bingrss'])
     assert.equal(result.sources.length, 3)
   })
 })
 
-test('normal English queries fall back to braveproxy only after brave plus bingrss is insufficient', async () => {
+test('normal English queries fall back to Brave and proxy only after Bing is insufficient', async () => {
   const seen = []
   await withServer((request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1')
     const engines = url.searchParams.get('engines') ?? ''
     seen.push(engines)
-    const first = engines === 'brave,bingrss'
+    const relevant = engines !== 'brave'
     response.writeHead(200, { 'content-type': 'application/json' })
     response.end(JSON.stringify({
-      results: first
-        ? [rawResult({ url: 'https://example.com/dsh-first', title: 'Repository directory', content: 'DeepSeek Harness plugin', engine: 'brave', engines: ['brave'] })]
-        : [
-            rawResult({ url: 'https://example.com/dsh-proxy-1', title: 'Plugin marketplace', content: 'DeepSeek Harness plugin', engine: 'braveproxy', engines: ['braveproxy'] }),
-            rawResult({ url: 'https://example.com/dsh-proxy-2', title: 'Integration guide', content: 'DeepSeek Harness plugin', engine: 'braveproxy', engines: ['braveproxy'] }),
-          ],
+      results: [rawResult({
+        url: `https://example.com/dsh-${engines}`,
+        title: relevant ? (engines === 'bingrss' ? 'Bing plugin repository' : 'Proxy integration guide') : 'Unrelated mirror',
+        content: relevant ? 'DeepSeek Harness plugin' : 'unrelated content',
+        engine: engines,
+        engines: [engines],
+      })],
       unresponsive_engines: [],
     }))
   }, async baseURL => {
@@ -525,8 +542,8 @@ test('normal English queries fall back to braveproxy only after brave plus bingr
       query: 'deepseek harness plugin',
       maxResults: 8,
     })
-    assert.deepEqual(seen, ['brave,bingrss', 'braveproxy'])
-    assert.equal(result.sources.length, 3)
+    assert.deepEqual(seen, ['bingrss', 'brave', 'braveproxy'])
+    assert.equal(result.sources.length, 2)
   })
 })
 
@@ -635,11 +652,12 @@ test('non-explicit code queries fall back when one GitHub direct link is insuffi
     const engines = url.searchParams.get('engines') ?? ''
     seen.push({ query, engines })
     const isGitHub = engines === 'githubhtml'
-    const isFirstFallback = engines === 'brave,bingrss'
+    const isBing = engines === 'bingrss'
+    const isBrave = engines === 'brave'
     const result = isGitHub
       ? rawResult({ url: 'https://github.com/malwarefrank/dnfile', title: 'dnfile repository', content: 'dnfile parser', engine: 'githubhtml', engines: ['githubhtml'] })
-      : isFirstFallback
-        ? rawResult({ url: 'https://example.com/unrelated', title: 'Unrelated mirror', content: 'unrelated content', engine: 'brave', engines: ['brave'] })
+      : isBing || isBrave
+        ? rawResult({ url: 'https://example.com/unrelated', title: 'Unrelated mirror', content: 'unrelated content', engine: engines, engines: [engines] })
         : rawResult({ url: '/go/v1/dnfile-proxy', title: 'Repository finder result', content: 'dnfile parser', engine: 'braveproxy', engines: ['braveproxy'] })
     response.writeHead(200, { 'content-type': 'application/json' })
     response.end(JSON.stringify({ results: [result], unresponsive_engines: [] }))
@@ -650,9 +668,13 @@ test('non-explicit code queries fall back when one GitHub direct link is insuffi
     })
     const primary = seen.filter(item => item.engines === 'githubhtml')
     assert.ok(primary.length >= 1)
-    assert.deepEqual(seen.find(item => item.engines === 'brave,bingrss'), {
+    assert.deepEqual(seen.find(item => item.engines === 'bingrss'), {
       query: 'dnfile',
-      engines: 'brave,bingrss',
+      engines: 'bingrss',
+    })
+    assert.deepEqual(seen.find(item => item.engines === 'brave'), {
+      query: 'dnfile',
+      engines: 'brave',
     })
     assert.deepEqual(seen.find(item => item.engines === 'braveproxy'), {
       query: 'dnfile',
@@ -769,7 +791,7 @@ test('explicit GitHub fallback adds site:github.com and accepts relevant direct 
       query: 'RULER benchmark github NVIDIA',
       maxResults: 8,
     })
-    const fallback = seen.find(item => item.engines === 'brave,bingrss')
+    const fallback = seen.find(item => item.engines === 'bingrss')
     assert.equal(fallback?.query, 'RULER benchmark github NVIDIA site:github.com')
     assert.equal(result.sources[0].url, 'https://github.com/NVIDIA/RULER')
   })

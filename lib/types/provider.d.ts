@@ -130,7 +130,7 @@ export declare function titleSignature(title: string): Set<string>;
 /** Jaccard 相似度：>= 0.72 视为同一篇内容的不同转载。 */
 export declare function isNearDuplicate(a: Set<string>, b: Set<string>): boolean;
 /** 把 SearXNG 的 JSON 响应折成 DSH 的搜索结果。纯函数，便于单测。 */
-export declare function normalize(body: RawResponse, maxResults: number, query?: string): SearchResult;
+export declare function normalize(body: RawResponse, maxResults: number, query?: string, relaxed?: boolean): SearchResult;
 /** 调本机 SearXNG 的搜索 provider。 */
 export declare class SearxngSearchProvider implements SearchProvider {
     readonly id = "searxng";

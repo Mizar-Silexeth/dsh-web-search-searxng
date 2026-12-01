@@ -227,7 +227,8 @@ Specialised sources are tried first. If they cannot produce a relevant result, t
 - **Strict relevance** — entity/version coverage is required; identifier-aware matching avoids substring false positives such as `MemBench` → `Arm-membench`.
 - **Strict `site:`** — off-site results are never presented as on-site results; exact `site:github.com/owner/repo` queries return the repository directly.
 - **Documentation-aware routing** — API/docs/reference queries use general web search instead of paper or repository indexes.
-- **Bounded latency** — a 3-search semaphore, congestion fast path, serialised queues, graded engine cooldowns, caching, and a 30-second total deadline.
+- **Product-query routing** — consumer names such as `MacBook`, `MagSafe`, and `MacRumors` no longer trigger GitHub search; long product/review queries no longer trigger Arxiv.
+- **Bounded latency** — a 3-search semaphore, congestion fast path, Bing-first staged fallback, serialised queues, graded engine cooldowns, caching, and a 30-second total deadline.
 - **Agent-sized output** — snippet/summary deduplication plus a global `maxTotalChars` budget.
 - **Useful page text** — lightweight extraction preserves headings, lists, and fenced code.
 - **Page cache + singleflight** — repeated enrichment requests reuse a bounded 5-minute cache and share in-flight fetches.
@@ -236,7 +237,7 @@ Specialised sources are tried first. If they cannot produce a relevant result, t
 
 Current verification:
 
-- Unit tests: **62/62**
+- Unit tests: **63/63**
 - Latest strict regression: **10/11** (the remaining miss was latency-only; results were relevant)
 - Historical 12-query evaluation: **9/12** in the latest upstream-variable run; failures were 30-second deadline cases, not off-site leakage
 

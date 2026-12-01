@@ -36,7 +36,40 @@ engines:
   - name: bingrss
     engine: bingrss
     disabled: false
-    timeout: 45.0
+    timeout: 3.0
+    retries: 0
+    retry_on_http_error: false
+    network:
+      impersonate: safari
+      enable_http2: true
+      verify: /etc/ssl/cert.pem
+
+  # Optional independent engines. Disabled by default because availability varies by network.
+  - name: yahoo
+    engine: yahoo
+    shortcut: yh
+    disabled: true
+    timeout: 6.0
+    max_connections: 2
+    retries: 0
+    retry_on_http_error: false
+    network:
+      impersonate: safari
+      enable_http2: true
+      verify: /etc/ssl/cert.pem
+
+  - name: mojeek
+    engine: mojeek
+    shortcut: mj
+    disabled: true
+    timeout: 8.0
+    max_connections: 2
+    retries: 0
+    retry_on_http_error: false
+    network:
+      impersonate: safari
+      enable_http2: true
+      verify: /etc/ssl/cert.pem
 
   - name: brave
     engine: brave

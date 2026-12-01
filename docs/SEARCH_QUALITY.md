@@ -97,3 +97,18 @@ A second incident showed that the main session could search while eight subagent
 - direct GitHub repository results for exact `site:github.com/owner/repo` queries.
 
 Verification: 62/62 unit tests, build/typecheck pass, subagent retries no longer hit the 60-second tool timeout.
+
+## 0.2.2 product-query routing and fallback fix
+
+A real session audit found 27 of 57 queries being misrouted to GitHub because consumer camelCase names such as `MacBook` and `MagSafe` were treated as code identifiers. Long product queries could also be misrouted to Arxiv.
+
+Version 0.2.2:
+
+- requires stronger camelCase evidence before GitHub routing;
+- excludes consumer/review/troubleshooting language from paper routing;
+- uses staged `Bing RSS → Brave → Brave proxy` fallback with a two-result threshold;
+- keeps Yahoo/Mojeek optional and off the default path;
+- adds a non-`site:` relaxed fallback when strict relevance returns zero;
+- documents TLS fingerprint and proxy-environment requirements for SearXNG.
+
+Verification: 63/63 unit tests, build/typecheck pass. Five representative queries from the affected session all returned sources, with latency reduced from tens of seconds to roughly 2–17 seconds.

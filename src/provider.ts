@@ -136,7 +136,7 @@ const PAPER_CODE_QUERY = /\b(?:binary|code|program|diffing|representation|firmwa
 const DOCUMENTATION_QUERY = /\b(?:api|sdk)\b.*\b(?:documentation|docs|reference|official)\b|\b(?:documentation|docs|reference)\b/i
 const PACKAGE_QUERY = /\b(?:npm|package)\b|包/i
 const TECH_GITHUB_QUERY = /(?:prompt\s+cache|prefix\s+cache|cache\s+invalidation|DNS|node\s+fetch|fetch\s+DNS)/i
-const PAPER_EXCLUDE = /\b(?:blog|what happened|rollback|release notes|docs?|documentation|support|tutorial|how to)\b/i
+const PAPER_EXCLUDE = /\b(?:blog|what happened|rollback|release notes|docs?|documentation|support|tutorial|how to|vs|versus|review|comparison|compare|price|buy|deal|best|power bank|charger|charging|cable|battery|specs?|specifications?|launch|update|fix|error|issue|bug)\b/i
 const CODE_BRAND_EXCLUDE = /\b(?:macOS|iOS|iPadOS|watchOS|tvOS|JavaScript|TypeScript|OpenWrt|DeepSeek|ChatGPT|OpenAI|Python|SearXNG)\b|\.NET\b/i
 const QUESTION_QUERY = /^(?:why|how|what|which|when|where|who|should|can|could|does|is|are)\b/i
 const CODE_FORMAT_QUERY = /\b(?:cpio|odc|elf|pe|macho|zip|tar|gzip|png|jpeg|pdf|docx|xlsx|dnfile)\b|\b(?:binary|file|archive|header)\s+format\b/i
@@ -156,10 +156,16 @@ export function isGitHubCandidate(query: string): boolean {
   if (/\b[a-z][a-z0-9]*(?:-[a-z0-9]+){2,}\b/.test(query)) return true
   if (/\b[\w-]+\.(?:py|js|ts|tsx|jsx|go|rs|c|h|cpp|hpp|java|rb|php|cs|swift|kt|scala|sh|bash|zsh|sql|json|ya?ml|toml|xml|html|css|md|txt|bin|exe|dll|so|dylib|o|a|gz|zip|tar|pdf|docx?|xlsx?|pptx?)\b/i.test(query)) return true
   if (CODE_FORMAT_QUERY.test(query)) return true
-  // camelCase 单独不足以证明是代码：MemBench/Benchmark/Eval 等论文名仍走论文/普通路由。
+  // camelCase 单独不足以证明是代码：MacBook/YouTube/LinkedIn 等品牌名常被误路由到 GitHub。
+  // 只有 3 个以上大写字母的强标识（SQLiteVec/TocCompressedBlockEntryCount）或带明确代码语境才放行。
   if (!PAPER_QUERY.test(query) && !CODE_BRAND_EXCLUDE.test(query)) {
     const camel = query.match(/\b[A-Z]?[a-z]+(?:[A-Z][a-z0-9]*)+\b/g) ?? []
-    if (camel.some(word => word.length >= 6 && !/(?:Bench|Benchmark|Eval|Dataset|Net|Former|LM|GPT)$/.test(word))) return true
+    const codeContext = /\b(?:repo|repository|source|code|library|lib|sdk|api|plugin|package|framework|programming|implementation)\b/i.test(query)
+    if (camel.some(word => {
+      const uppercase = word.match(/[A-Z]/g)?.length ?? 0
+      return word.length >= 6 && uppercase >= 3 && !/(?:Bench|Benchmark|Eval|Dataset|Net|Former|LM|GPT)$/.test(word)
+    })) return true
+    if (codeContext && camel.some(word => word.length >= 6)) return true
   }
   return false
 }
@@ -359,7 +365,7 @@ export function enginesForQuery(query: string, configured: readonly string[] | u
     if (routed.length > 0) return routed
   }
   if (/\bsite:[a-z0-9.-]+/i.test(query)) {
-    const routed = ['brave', 'braveproxy'].filter(engine => available.includes(engine))
+    const routed = ['bingrss', 'brave', 'yahoo', 'mojeek', 'braveproxy'].filter(engine => available.includes(engine))
     if (routed.length > 0) return routed
   }
   if (NEWS_QUERY.test(query)) {
@@ -370,7 +376,7 @@ export function enginesForQuery(query: string, configured: readonly string[] | u
   const hasCJK = /[\u4e00-\u9fff]/.test(query)
   const hasLatin = /[A-Za-z]/.test(query)
   if (hasCJK && !hasLatin && available.includes('bingrss')) return ['bingrss']
-  const routed = ['brave', 'bingrss'].filter(engine => available.includes(engine))
+  const routed = ['bingrss', 'brave', 'yahoo', 'mojeek', 'braveproxy'].filter(engine => available.includes(engine))
   return routed.length > 0 ? routed : available
 }
 
@@ -905,7 +911,7 @@ function finish(ranked: Candidate[], maxResults: number, body: RawResponse): Sea
 }
 
 /** 把 SearXNG 的 JSON 响应折成 DSH 的搜索结果。纯函数，便于单测。 */
-export function normalize(body: RawResponse, maxResults: number, query = ''): SearchResult {
+export function normalize(body: RawResponse, maxResults: number, query = '', relaxed = false): SearchResult {
   const raw = Array.isArray(body.results) ? (body.results as RawResult[]) : []
   const map = new Map<string, Candidate>()
   for (const [index, item] of raw.entries()) mergeCandidate(map, item, index + 1)
@@ -921,12 +927,19 @@ export function normalize(body: RawResponse, maxResults: number, query = ''): Se
   }
 
   const all = [...map.values()]
-  const relevant = all.filter(candidate => isRelevantResult(
-    query,
-    candidate.url,
-    candidate.title ?? '',
-    `${candidate.title ?? ''} ${candidate.snippet ?? ''} ${candidate.summary ?? ''}`,
-  ))
+  const relevant = all.filter(candidate => {
+    if (!relaxed) {
+      return isRelevantResult(
+        query,
+        candidate.url,
+        candidate.title ?? '',
+        `${candidate.title ?? ''} ${candidate.snippet ?? ''} ${candidate.summary ?? ''}`,
+      )
+    }
+    // 宽松回退只用于非 site 查询：至少标题或路径命中一个语义项，避免纯摘要沾边。
+    const titlePath = `${candidate.title ?? ''} ${urlPathForRelevance(candidate.url)}`.toLowerCase()
+    return candidate.relevance > 0 && tokens.some(term => hasToken(titlePath, term))
+  })
 
   // site: 是硬约束：只允许“相关且在域内”的结果，绝不回退为站外内容。
   // Brave 已遵守 site: 时返回 search.brave.com/go/v1/... 跳转链接，按 engine 信任其站内约束。
@@ -1281,7 +1294,10 @@ export class SearxngSearchProvider implements SearchProvider {
     const available = this.options.engines === undefined || this.options.engines.length === 0
       ? DEFAULT_ENGINES
       : this.options.engines
-    const firstFallback = ['brave', 'bingrss'].filter(engine => available.includes(engine))
+    const yahooFallback = available.includes('yahoo') ? ['yahoo'] : []
+    const mojeekFallback = available.includes('mojeek') ? ['mojeek'] : []
+    const bingFallback = available.includes('bingrss') ? ['bingrss'] : []
+    const braveFallback = available.includes('brave') ? ['brave'] : []
     const proxyFallback = available.includes('braveproxy') ? ['braveproxy'] : []
 
     type Job = { query: string; engines?: readonly string[] }
@@ -1323,16 +1339,14 @@ export class SearxngSearchProvider implements SearchProvider {
     ): Promise<{ bodies: RawResponse[]; errors: unknown[] }> => {
       const bodies = [...primaryBodies]
       const errors = [...primaryErrors]
-      if (firstFallback.length > 0) {
-        const first = await runJobs(fallbackQueries.map(q => ({ query: q, engines: firstFallback })))
-        bodies.push(...first.bodies)
-        errors.push(...first.errors)
+      // 低延迟优先：Bing RSS 通常 <1s；不足再 Brave，最后才尝试较慢的 Yahoo/Mojeek。
+      // 某一层足够就停止，避免限流或慢响应拖住整次搜索。
+      for (const layer of [bingFallback, braveFallback, yahooFallback, mojeekFallback, proxyFallback]) {
+        if (layer.length === 0) continue
+        const result = await runJobs(fallbackQueries.map(q => ({ query: q, engines: layer })))
+        bodies.push(...result.bodies)
+        errors.push(...result.errors)
         if (enough(bodies, threshold)) return { bodies, errors }
-      }
-      if (proxyFallback.length > 0) {
-        const second = await runJobs(fallbackQueries.map(q => ({ query: q, engines: proxyFallback })))
-        bodies.push(...second.bodies)
-        errors.push(...second.errors)
       }
       return { bodies, errors }
     }
@@ -1343,15 +1357,22 @@ export class SearxngSearchProvider implements SearchProvider {
           : errors[0] instanceof Error ? errors[0].message : String(errors[0] ?? 'unknown error')
         throw new Error(`web-search-searxng: all queries failed within retry budget — ${detail}`)
       }
-      let result: SearchResult
+      let result: SearchResult | undefined
       try {
         result = normalize(mergeBodies(bodies), maxResults, normalizeQuery)
       } catch (error) {
         if (error instanceof NoRelevantResultsError) {
-          return { content: `No relevant results found for "${query}".`, sources: [], truncated: false }
+          if (siteFilters(normalizeQuery).length === 0) {
+            try { result = normalize(mergeBodies(bodies), maxResults, normalizeQuery, true) } catch { /* keep empty */ }
+          }
+          if (result === undefined) {
+            return { content: `No relevant results found for "${query}".`, sources: [], truncated: false }
+          }
+        } else {
+          throw error
         }
-        throw error
       }
+      if (result === undefined) return { content: `No relevant results found for "${query}".`, sources: [], truncated: false }
       const enriched = congested ? result : await this.enrich(result, query, searchSignal)
       if (enriched.sources.length === 0) {
         return { content: `No relevant results found for "${query}".`, sources: [], truncated: false }
@@ -1470,7 +1491,7 @@ export class SearxngSearchProvider implements SearchProvider {
       return finalize(fallback.bodies, fallback.errors)
     }
 
-    // 4) 普通英文/混合查询：先 brave+bingrss，不足再顺序回退 braveproxy；纯中文仍只走 bingrss。
+    // 4) 普通英文/混合查询：bingrss → brave → yahoo → mojeek → braveproxy；纯中文仍只走 bingrss。
     const hasCJK = /[\u4e00-\u9fff]/.test(query)
     const hasLatin = /[A-Za-z]/.test(query)
     if (hasCJK && !hasLatin && available.includes('bingrss')) {
@@ -1481,7 +1502,7 @@ export class SearxngSearchProvider implements SearchProvider {
       }
       return finalize(combined.bodies, combined.errors)
     }
-    const fallback = await runLayeredFallback(packagePrimary?.bodies ?? [], packagePrimary?.errors ?? [], 3)
+    const fallback = await runLayeredFallback(packagePrimary?.bodies ?? [], packagePrimary?.errors ?? [], 2)
     return finalize(fallback.bodies, fallback.errors)
   }
 }

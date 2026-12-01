@@ -1,6 +1,6 @@
 {
   "name": "@dsh-external/dsh-web-search-searxng",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Local-first SearXNG search provider for DeepSeek Harness with query rewriting, reranking, and safe enrichment",
   "type": "module",
   "main": "./lib/index.cjs",
